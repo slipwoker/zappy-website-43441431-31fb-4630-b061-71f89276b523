@@ -222,6 +222,9 @@
   var ECOM_MODE = "";
   var IS_CATALOG = false;
   var IS_FULL = false;
+  var DIRECT_GA = false;
+  var DIRECT_META = false;
+  var GA_SEND_TO = "";
 
   var ECOM_ALIAS = {
     begin_checkout: 'checkout_started',
@@ -467,16 +470,18 @@
   }
   window.zappyFlushPendingMetaEvents = flushPendingMetaEvents;
 
-  var metaFlushAttempts = 0;
-  var metaFlushTimer = setInterval(function() {
-    metaFlushAttempts++;
-    flushPendingMetaEvents();
-    var pendingLen = 0;
-    try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
-    if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
-      clearInterval(metaFlushTimer);
-    }
-  }, 500);
+  if (DIRECT_META) {
+    var metaFlushAttempts = 0;
+    var metaFlushTimer = setInterval(function() {
+      metaFlushAttempts++;
+      flushPendingMetaEvents();
+      var pendingLen = 0;
+      try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
+      if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
+        clearInterval(metaFlushTimer);
+      }
+    }, 500);
+  }
 
   /**
    * Fire a marketing event to first-party analytics + GA4/GTM/Meta when present.
@@ -516,7 +521,9 @@
         } catch (e1) {}
       }
 
-      // GTM / dataLayer — platform-standard ecommerce event names
+      // GTM / dataLayer — platform-standard ecommerce event names.
+      // Always push. A bare gtag.js snippet ignores plain event objects;
+      // a GTM container is what turns them into GA4/Ads hits.
       if (!purchaseAlreadySent) {
         try {
           window.dataLayer = window.dataLayer || [];
@@ -527,9 +534,12 @@
             if (ga4ForGtm.value != null) ecommerce.value = ga4ForGtm.value;
             if (ga4ForGtm.currency) ecommerce.currency = ga4ForGtm.currency;
             if (ga4ForGtm.items) ecommerce.items = ga4ForGtm.items;
+            // Clear first so GTM does not merge this hit with the previous ecommerce object.
+            window.dataLayer.push({ ecommerce: null });
             window.dataLayer.push({ event: plat.gtm, ecommerce: ecommerce });
             // Secondary Zappy-specific trigger for merchants who want it
             if (eventId === 'checkout_complete' || eventId === 'checkout_started') {
+              window.dataLayer.push({ ecommerce: null });
               window.dataLayer.push({ event: eventId, ecommerce: ecommerce });
             }
           } else {
@@ -541,31 +551,49 @@
           }
         } catch (e2) {}
 
-        // GA4 gtag
-        try {
-          if (typeof window.gtag === 'function') {
-            window.gtag('event', plat.ga4, buildGa4Params(eventId, metadata));
-          }
-        } catch (e3) {}
+        // Direct Google Analytics snippet only. GTM also defines window.gtag;
+        // calling it then sends the same event again to every Google tag the
+        // container loaded. send_to keeps a direct GA install off those tags
+        // when the merchant also has GTM.
+        if (DIRECT_GA) {
+          try {
+            if (typeof window.gtag === 'function') {
+              var gaParams = buildGa4Params(eventId, metadata);
+              if (GA_SEND_TO && gaParams && typeof gaParams === 'object') {
+                var gaCopy = {};
+                for (var gk in gaParams) {
+                  if (Object.prototype.hasOwnProperty.call(gaParams, gk)) gaCopy[gk] = gaParams[gk];
+                }
+                gaCopy.send_to = GA_SEND_TO;
+                gaParams = gaCopy;
+              }
+              window.gtag('event', plat.ga4, gaParams);
+            }
+          } catch (e3) {}
+        }
 
         if (oid) markPurchaseFired(oid);
       }
 
-      // Meta Pixel — live sites lazy-load fbq after marketing consent. If the
-      // stub is not defined yet, queue and flush when the pixel arrives.
-      try {
-        if (purchaseMetaAlreadySent) {
-          // already delivered to Meta
-        } else {
-          var metaParams = buildMetaParams(eventId, metadata);
-          if (typeof window.fbq === 'function') {
-            window.fbq('track', plat.meta, metaParams);
-            if (oid) markPurchaseMetaFired(oid);
+      // Meta Pixel — only the Zappy pixel integration. A pixel pasted inside
+      // GTM already initializes fbq; calling it from here would double-count.
+      // Live sites lazy-load fbq after marketing consent. If the stub is not
+      // defined yet, queue and flush when the pixel arrives.
+      if (DIRECT_META) {
+        try {
+          if (purchaseMetaAlreadySent) {
+            // already delivered to Meta
           } else {
-            enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            var metaParams = buildMetaParams(eventId, metadata);
+            if (typeof window.fbq === 'function') {
+              window.fbq('track', plat.meta, metaParams);
+              if (oid) markPurchaseMetaFired(oid);
+            } else {
+              enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            }
           }
-        }
-      } catch (e4) {}
+        } catch (e4) {}
+      }
     } catch (err) {}
   };
 
@@ -680,100 +708,7 @@
     <meta name="twitter:title" content="מומחי שיפוץ חדרי אמבטיה ושיפוצים מקצועיים — שיפוצים 2000">
     <meta name="twitter:description" content="שיפוצים 2000 - מומחים בשיפוץ חדרי אמבטיה ושיפוצים מקיפים למגזר פרטי, עסקי ומוסדי. קבלן שיפוצים אמין בישראל עם ניסיון של שנים.">
     <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"LocalBusiness","@id":"https://shiputzim-pro.co.il#organization","name":"הראל פרו - שיפוצים, אחזקה, וניקיון.","url":"https://shiputzim-pro.co.il","address":{"@type":"PostalAddress","streetAddress":"דוד סחרוב 17, ראשון לציון, 7548403, ישראל"},"contactPoint":[{"@type":"ContactPoint","contactType":"customer service","email":"evgiharel@gmail.com","telephone":"+972506767646","availableLanguage":["he","en","ru","ar"]}]},{"@type":"WebSite","@id":"https://shiputzim-pro.co.il#website","url":"https://shiputzim-pro.co.il","name":"הראל פרו - שיפוצים, אחזקה, וניקיון.","publisher":{"@id":"https://shiputzim-pro.co.il#organization"},"inLanguage":"he"}]}</script>
-    
-    <style id="zappy-critical-above-fold-css">
-html{box-sizing:border-box;-webkit-text-size-adjust:100%}*,*::before,*::after{box-sizing:inherit}body{margin:0;min-width:320px;overflow-x:clip}img,svg,video{max-width:100%;height:auto}main{display:block}.container{width:min(100% - 32px,1200px);margin-inline:auto}.navbar,nav.navbar,header .navbar,header[role="banner"]{position:relative;z-index:1000;width:100%}.nav-container,.navbar .container{display:flex;align-items:center;justify-content:space-between;min-height:64px}.logo,.logo-link img{display:block;width:35px;height:35px;object-fit:contain}.nav-menu,#navMenu{list-style:none;margin:0;padding:0}.navbar a,.nav-menu a,#navMenu a,.navbar .nav-links a{color:inherit;text-decoration:none}.navbar .sub-menu,.nav-menu .sub-menu,#navMenu .sub-menu{display:none}.fa,.fas,.far,.fab,.fa-solid,.fa-regular,.fa-brands{display:inline-block;min-width:1em;text-align:center}html:not(#zappy-noop)[data-zappy-site-type="ecommerce"] .phone-header-btn,html:not(#zappy-noop) .navbar:has(.nav-ecommerce-icons)>.phone-header-btn{display:none!important;visibility:hidden!important;width:0!important;height:0!important;pointer-events:none!important}.zappy-preview-empty-store-cta{display:none!important;visibility:hidden!important;height:0!important;max-height:0!important;overflow:hidden!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}.zappy-catalog-menu{background:var(--surface-color,var(--surface,linear-gradient(135deg,#f8f9fa 0%,#fff 100%)));border-bottom:1px solid var(--border-color,#e5e7eb);padding:0;position:sticky;top:0;z-index:90}.zappy-catalog-menu[dir=rtl],.zappy-catalog-menu.rtl{direction:rtl}.zappy-catalog-menu[dir=ltr],.zappy-catalog-menu.ltr{direction:ltr}.catalog-menu-container{max-width:1440px;margin:0 auto;display:flex;align-items:center;gap:8px;padding:10px 24px;overflow:visible}.catalog-menu-categories,.catalog-menu-list{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:0;padding:0;list-style:none}.catalog-menu-item{display:inline-flex;align-items:center;padding:8px 16px;font-size:14px;font-weight:500;color:var(--text-color,var(--text,#374151));text-decoration:none;border-radius:20px;white-space:nowrap}.catalog-menu-all{background:var(--primary-color,var(--primary,#111));color:var(--text-light,#fff)!important}.catalog-menu-parent{position:relative;display:inline-flex;align-items:center}.catalog-menu-trigger{display:inline-flex;align-items:center;gap:6px}.catalog-menu-chevron{flex-shrink:0}.catalog-menu-parent>.sub-menu{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important}.hero-section,.index-hero-section,section[class*="hero"]{position:relative;overflow:hidden}.hero-section,.index-hero-section{min-height:560px}section[data-hero-type*="fullscreen"]{min-height:100vh}.hero-bg-wrapper,.hero-bg-image,section[class*="hero"] [class*="hero-bg"]{position:absolute;inset:0;width:100%;height:100%}.hero-bg-wrapper img,.hero-bg-image img,section[class*="hero"] [data-hero-bg],section[class*="hero"] img[data-hero-background="true"]{width:100%!important;height:100%!important;object-fit:cover!important;display:block}.hero-content,section[class*="hero"] .container{position:relative;z-index:2}@media(max-width:768px){:root{--header-height:72px;--total-header-height:72px;--zappy-mobile-menu-top:72px}html[data-zappy-site-type="ecommerce"] body{padding-top:var(--total-header-height,72px)}html[data-zappy-site-type="ecommerce"] body>nav.navbar,html[data-zappy-site-type="ecommerce"] body>.navbar:not(.zappy-catalog-menu){position:fixed!important;top:0;left:0;right:0;z-index:100000;width:100%;margin-bottom:0}.zappy-catalog-menu{position:fixed;top:var(--header-height,72px);left:0;right:0;z-index:99999}.nav-container,.navbar .container{min-height:60px}.nav-menu,#navMenu{max-width:100vw;overflow-x:hidden}.hero-section,.index-hero-section,section[class*="hero"],section[data-hero-type*="fullscreen"]{min-height:100svh}.hero-bg-wrapper,.hero-bg-image,.hero-scrim{min-height:100svh}}
-:root{--nav-bg:#ffffff}.navbar{background-color:#ffffff!important}
-
-/* ZAPPY_ANNOUNCEMENT_HEADER_OFFSET_CSS_V3 */
-:root {
-  --zappy-header-stack-height: calc(var(--zappy-announcement-height, 40px) + var(--header-height, 72px));
-}
-body:has(.zappy-announcement-bar) nav.navbar:not(.zappy-catalog-menu),
-body:has(.zappy-announcement-bar) header.navbar,
-body:has(.zappy-announcement-bar) .navbar:not(.zappy-catalog-menu):not(.mobile-search-panel) {
-  top: var(--zappy-announcement-height, 40px) !important;
-}
-
-
-
-/* ZAPPY_CONTENT_ALIGNMENT_FIRST_PAINT_CSS_V1 */
-[data-zappy-content-align] {
-  display: flex !important;
-  flex-direction: column !important;
-}
-[data-zappy-content-align^="top-"] { justify-content: flex-start !important; }
-[data-zappy-content-align^="upper-"],
-[data-zappy-content-align^="center-"],
-[data-zappy-content-align^="lower-"] { justify-content: center !important; }
-[data-zappy-content-align^="bottom-"] { justify-content: flex-end !important; }
-[data-zappy-content-align$="-left"],
-[data-zappy-content-align$="-mid-left"] {
-  align-items: flex-start !important;
-  text-align: start !important;
-}
-[data-zappy-content-align$="-center"] {
-  align-items: center !important;
-  text-align: center !important;
-}
-[data-zappy-content-align$="-right"],
-[data-zappy-content-align$="-mid-right"] {
-  align-items: flex-end !important;
-  text-align: end !important;
-}
-[data-zappy-content-align] [data-zappy-align-target] {
-  margin-left: auto;
-  margin-right: auto;
-}
-[data-zappy-content-align$="-center"] [data-zappy-align-target],
-[data-zappy-content-align$="-center"] [data-zappy-align-target] > * {
-  text-align: center !important;
-}
-
-</style>
-    <link rel="stylesheet" href="/styles.css">
-
-    <style id="zappy-widget-visibility">
-      html[dir="rtl"] .whatsapp-float { right: 20px !important; left: auto !important; }
-      html[dir="ltr"] .whatsapp-float, html:not([dir]) .whatsapp-float { left: 20px !important; right: auto !important; }
-      html[dir="rtl"] #mic-access-tool-general-button, html[dir="rtl"] .mic-access-tool-general-button,
-      html[dir="rtl"] #mic-init-access-tool .mic-access-tool-general-button,
-      html[dir="rtl"] #mic-init-access-tool #mic-access-tool-general-button,
-      html[dir="rtl"] ._access-icon { left: 20px !important; right: auto !important; }
-      html[dir="ltr"] #mic-access-tool-general-button, html[dir="ltr"] .mic-access-tool-general-button,
-      html[dir="ltr"] #mic-init-access-tool .mic-access-tool-general-button,
-      html[dir="ltr"] #mic-init-access-tool #mic-access-tool-general-button,
-      html[dir="ltr"] ._access-icon,
-      html:not([dir]) #mic-access-tool-general-button, html:not([dir]) .mic-access-tool-general-button,
-      html:not([dir]) #mic-init-access-tool .mic-access-tool-general-button,
-      html:not([dir]) #mic-init-access-tool #mic-access-tool-general-button,
-      html:not([dir]) ._access-icon { right: 20px !important; left: auto !important; }
-      @media (max-width: 768px) { .whatsapp-float { display: flex !important; } }
-      @media (min-width: 769px) { .whatsapp-float { display: flex !important; } }
-      @media (max-width: 768px) {
-        #mic-access-tool-general-button, .mic-access-tool-general-button,
-        #mic-init-access-tool .mic-access-tool-general-button, #mic-init-access-tool #mic-access-tool-general-button,
-        ._access-icon, #mic-access-tool-box, .mic-access-tool-box,
-        #mic-init-access-tool #mic-access-tool-box, div[id*="mic-access-tool-box"], ._access-menu {
-          display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
-        }
-      }
-      @media (min-width: 769px) {
-        #mic-access-tool-general-button, .mic-access-tool-general-button,
-        #mic-init-access-tool .mic-access-tool-general-button, #mic-init-access-tool #mic-access-tool-general-button,
-        ._access-icon, #mic-access-tool-box, .mic-access-tool-box,
-        #mic-init-access-tool #mic-access-tool-box, div[id*="mic-access-tool-box"], ._access-menu {
-          display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
-        }
-      }
-    </style>
-</head>
-<body>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="הראל פרו - שיפוצים, אחזקה, וניקיון. - מומחים בשיפוץ חדרי אמבטיה ושיפוצים מקיפים למגזר פרטי, עסקי ומוסדי. קבלן שיפוצים אמין בישראל עם ניסיון של שנים." data-i18n-content="home_meta_description">
-<meta name="keywords" content="שיפוצים פלוס, שיפוצים 2000, שיפוץ חדרי אמבטיה, שיפוצים, שיפוץ חדר אמבטיה מחיר, קבלן שיפוצים אמין בישראל">
-<title data-i18n="home_page_title">מומחי שיפוץ חדרי אמבטיה ושיפוצים מקצועיים — הראל פרו - שיפוצים, אחזקה, וניקיון.</title>
+    <title data-i18n="home_page_title">מומחי שיפוץ חדרי אמבטיה ושיפוצים מקצועיים — הראל פרו - שיפוצים, אחזקה, וניקיון.</title>
 <!-- Favicons -->
     <link rel="icon" type="image/x-icon" href="/assets/favicon.ico">
     <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png">
@@ -1870,6 +1805,94 @@ html[lang="ar"] .nav-cta-container {
 <script>window.ZAPPY_WEBSITE_ID = "43441431-31fb-4630-b061-71f89276b523";window.ZAPPY_API_BASE = "https://api.zappy5.com"</script>
 
 <!-- Zappy Attribution Header -->
+    <style id="zappy-critical-above-fold-css">
+html{box-sizing:border-box;-webkit-text-size-adjust:100%}*,*::before,*::after{box-sizing:inherit}body{margin:0;min-width:320px;overflow-x:clip}img,svg,video{max-width:100%;height:auto}main{display:block}.container{width:min(100% - 32px,1200px);margin-inline:auto}.navbar,nav.navbar,header .navbar,header[role="banner"]{position:relative;z-index:1000;width:100%}.nav-container,.navbar .container{display:flex;align-items:center;justify-content:space-between;min-height:64px}.logo,.logo-link img{display:block;width:35px;height:35px;object-fit:contain}.nav-menu,#navMenu{list-style:none;margin:0;padding:0}.navbar a,.nav-menu a,#navMenu a,.navbar .nav-links a{color:inherit;text-decoration:none}.navbar .sub-menu,.nav-menu .sub-menu,#navMenu .sub-menu{display:none}.fa,.fas,.far,.fab,.fa-solid,.fa-regular,.fa-brands{display:inline-block;min-width:1em;text-align:center}html:not(#zappy-noop)[data-zappy-site-type="ecommerce"] .phone-header-btn,html:not(#zappy-noop) .navbar:has(.nav-ecommerce-icons)>.phone-header-btn{display:none!important;visibility:hidden!important;width:0!important;height:0!important;pointer-events:none!important}.zappy-preview-empty-store-cta{display:none!important;visibility:hidden!important;height:0!important;max-height:0!important;overflow:hidden!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}.zappy-catalog-menu{background:var(--surface-color,var(--surface,linear-gradient(135deg,#f8f9fa 0%,#fff 100%)));border-bottom:1px solid var(--border-color,#e5e7eb);padding:0;position:sticky;top:0;z-index:90}.zappy-catalog-menu[dir=rtl],.zappy-catalog-menu.rtl{direction:rtl}.zappy-catalog-menu[dir=ltr],.zappy-catalog-menu.ltr{direction:ltr}.catalog-menu-container{max-width:1440px;margin:0 auto;display:flex;align-items:center;gap:8px;padding:10px 24px;overflow:visible}.catalog-menu-categories,.catalog-menu-list{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:0;padding:0;list-style:none}.catalog-menu-item{display:inline-flex;align-items:center;padding:8px 16px;font-size:14px;font-weight:500;color:var(--text-color,var(--text,#374151));text-decoration:none;border-radius:20px;white-space:nowrap}.catalog-menu-all{background:var(--primary-color,var(--primary,#111));color:var(--text-light,#fff)!important}.catalog-menu-parent{position:relative;display:inline-flex;align-items:center}.catalog-menu-trigger{display:inline-flex;align-items:center;gap:6px}.catalog-menu-chevron{flex-shrink:0}.catalog-menu-parent>.sub-menu{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important}.hero-section,.index-hero-section,section[class*="hero"]{position:relative;overflow:hidden}.hero-section,.index-hero-section{min-height:560px}section[data-hero-type*="fullscreen"]{min-height:100vh}.hero-bg-wrapper,.hero-bg-image,section[class*="hero"] [class*="hero-bg"]{position:absolute;inset:0;width:100%;height:100%}.hero-bg-wrapper img,.hero-bg-image img,section[class*="hero"] [data-hero-bg],section[class*="hero"] img[data-hero-background="true"]{width:100%!important;height:100%!important;object-fit:cover!important;display:block}.hero-content,section[class*="hero"] .container{position:relative;z-index:2}@media(max-width:768px){:root{--header-height:72px;--total-header-height:72px;--zappy-mobile-menu-top:72px}html[data-zappy-site-type="ecommerce"] body{padding-top:var(--total-header-height,72px)}html[data-zappy-site-type="ecommerce"] body>nav.navbar,html[data-zappy-site-type="ecommerce"] body>.navbar:not(.zappy-catalog-menu){position:fixed!important;top:0;left:0;right:0;z-index:100000;width:100%;margin-bottom:0}.zappy-catalog-menu{position:fixed;top:var(--header-height,72px);left:0;right:0;z-index:99999}.nav-container,.navbar .container{min-height:60px}.nav-menu,#navMenu{max-width:100vw;overflow-x:hidden}.hero-section,.index-hero-section,section[class*="hero"],section[data-hero-type*="fullscreen"]{min-height:100svh}.hero-bg-wrapper,.hero-bg-image,.hero-scrim{min-height:100svh}}
+:root{--nav-bg:#ffffff}.navbar{background-color:#ffffff!important}
+
+/* ZAPPY_ANNOUNCEMENT_HEADER_OFFSET_CSS_V3 */
+:root {
+  --zappy-header-stack-height: calc(var(--zappy-announcement-height, 40px) + var(--header-height, 72px));
+}
+body:has(.zappy-announcement-bar) nav.navbar:not(.zappy-catalog-menu),
+body:has(.zappy-announcement-bar) header.navbar,
+body:has(.zappy-announcement-bar) .navbar:not(.zappy-catalog-menu):not(.mobile-search-panel) {
+  top: var(--zappy-announcement-height, 40px) !important;
+}
+
+
+
+/* ZAPPY_CONTENT_ALIGNMENT_FIRST_PAINT_CSS_V1 */
+[data-zappy-content-align] {
+  display: flex !important;
+  flex-direction: column !important;
+}
+[data-zappy-content-align^="top-"] { justify-content: flex-start !important; }
+[data-zappy-content-align^="upper-"],
+[data-zappy-content-align^="center-"],
+[data-zappy-content-align^="lower-"] { justify-content: center !important; }
+[data-zappy-content-align^="bottom-"] { justify-content: flex-end !important; }
+[data-zappy-content-align$="-left"],
+[data-zappy-content-align$="-mid-left"] {
+  align-items: flex-start !important;
+  text-align: start !important;
+}
+[data-zappy-content-align$="-center"] {
+  align-items: center !important;
+  text-align: center !important;
+}
+[data-zappy-content-align$="-right"],
+[data-zappy-content-align$="-mid-right"] {
+  align-items: flex-end !important;
+  text-align: end !important;
+}
+[data-zappy-content-align] [data-zappy-align-target] {
+  margin-left: auto;
+  margin-right: auto;
+}
+[data-zappy-content-align$="-center"] [data-zappy-align-target],
+[data-zappy-content-align$="-center"] [data-zappy-align-target] > * {
+  text-align: center !important;
+}
+
+</style>
+    <link rel="stylesheet" href="/styles.css">
+
+    <style id="zappy-widget-visibility">
+      html[dir="rtl"] .whatsapp-float { right: 20px !important; left: auto !important; }
+      html[dir="ltr"] .whatsapp-float, html:not([dir]) .whatsapp-float { left: 20px !important; right: auto !important; }
+      html[dir="rtl"] #mic-access-tool-general-button, html[dir="rtl"] .mic-access-tool-general-button,
+      html[dir="rtl"] #mic-init-access-tool .mic-access-tool-general-button,
+      html[dir="rtl"] #mic-init-access-tool #mic-access-tool-general-button,
+      html[dir="rtl"] ._access-icon { left: 20px !important; right: auto !important; }
+      html[dir="ltr"] #mic-access-tool-general-button, html[dir="ltr"] .mic-access-tool-general-button,
+      html[dir="ltr"] #mic-init-access-tool .mic-access-tool-general-button,
+      html[dir="ltr"] #mic-init-access-tool #mic-access-tool-general-button,
+      html[dir="ltr"] ._access-icon,
+      html:not([dir]) #mic-access-tool-general-button, html:not([dir]) .mic-access-tool-general-button,
+      html:not([dir]) #mic-init-access-tool .mic-access-tool-general-button,
+      html:not([dir]) #mic-init-access-tool #mic-access-tool-general-button,
+      html:not([dir]) ._access-icon { right: 20px !important; left: auto !important; }
+      @media (max-width: 768px) { .whatsapp-float { display: flex !important; } }
+      @media (min-width: 769px) { .whatsapp-float { display: flex !important; } }
+      @media (max-width: 768px) {
+        #mic-access-tool-general-button, .mic-access-tool-general-button,
+        #mic-init-access-tool .mic-access-tool-general-button, #mic-init-access-tool #mic-access-tool-general-button,
+        ._access-icon, #mic-access-tool-box, .mic-access-tool-box,
+        #mic-init-access-tool #mic-access-tool-box, div[id*="mic-access-tool-box"], ._access-menu {
+          display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
+        }
+      }
+      @media (min-width: 769px) {
+        #mic-access-tool-general-button, .mic-access-tool-general-button,
+        #mic-init-access-tool .mic-access-tool-general-button, #mic-init-access-tool #mic-access-tool-general-button,
+        ._access-icon, #mic-access-tool-box, .mic-access-tool-box,
+        #mic-init-access-tool #mic-access-tool-box, div[id*="mic-access-tool-box"], ._access-menu {
+          display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
+        }
+      }
+    </style>
+</head>
+<body>
 <div id="zappy-attribution-header" class="zappy-header" style="display: none;">
   <p style="color: #00B3B3;"><span data-i18n="home_text_21_0">Happily created by&nbsp;</span><a href="https://zappy5.com" target="_blank" rel="noopener noreferrer" class="zappy-link" data-i18n="home_link_38">Zappy</a></p>
 </div>
@@ -2490,29 +2513,7 @@ html[lang="ar"] .nav-cta-container {
 </div>
 </div>
 </section>
-<section class="services-highlight" id="zappy-section-2" style="direction: rtl;">
-<div class="container" style="direction: rtl;">
-<h2 data-i18n="home_h2_4">השירותים המובילים שלנו</h2>
-<div class="services-grid zappy-preserve-css-grid" data-original-item-width="445" data-original-gap="32px" style="--zappy-grid-cols: repeat(auto-fit, minmax(min(100%, 445px), 1fr)); grid-template-columns: repeat(auto-fit, minmax(min(100%, 445px), 1fr));" data-zappy-explicit-columns="true">
-<div class="service-card" data-grid-item-index="0" style="display: flex !important; flex-direction: column !important; height: auto !important; min-height: 0px !important; align-items: stretch !important; justify-content: flex-start !important; align-self: start !important;">
 
-<h3 data-i18n="home_h3_14">שיפוץ חדרי אמבטיה</h3>
-<p style="color: #00B3B3;" data-i18n="home_p_28">שיפוץ חדרי אמבטיה מקיף - מהריסה ועד התקנה מלאה של אריחים, אינסטלציה, אביזרים ותאורה. אנחנו יוצרים חדרי אמבטיה מודרניים ופונקציונליים.</p>
-</div>
-<div class="service-card" data-grid-item-index="1" style="display: flex !important; flex-direction: column !important; height: auto !important; min-height: 0px !important; align-items: stretch !important; justify-content: flex-start !important; align-self: start !important;">
-<div class="zappy-inserted-element" id="zappy-element-1768384884108-xzkp15m3n" data-element-id="zappy-element-1768384884108-xzkp15m3n" data-element-type="image" data-zappy-newly-inserted="true" data-zappy-media-cell="true" data-zappy-original-height="298.484375" style="max-width: 100% !important; margin: 24px 0px !important; width: 100% !important; min-height: 150px !important; height: 298.484px !important; overflow: hidden !important;"><img src="/assets/business-general-service-upload-1768384900725.webp" alt="Image" style="width: 100% !important; height: 100% !important; border-radius: 8px; max-width: 100% !important; object-fit: cover !important; margin: 24px auto; min-height: 150px !important; cursor: pointer !important; display: block !important; object-position: 50% 50%; max-height: 100% !important;" data-element-type="image" data-element-id="zappy-element-1768384884108-xzkp15m3n" id="zappy-element-1768384884108-xzkp15m3n" class="zappy-editable-image" data-i18n-alt="home_alt_55" loading="lazy" decoding="async" fetchpriority="low"></div>
-<h3 data-i18n="home_h3_15">שיפוץ מטבחים</h3>
-<p style="color: #00B3B3;" data-i18n="home_p_29">תכנון והקמת מטבחים חדשים או שיפוץ מטבחים קיימים. אנחנו מתמחים בפתרונות מעוצבים ופונקציונליים שמתאימים לצרכים שלכם.</p>
-</div>
-<div class="service-card" data-grid-item-index="2">
-<img data-placeholder="service-3" data-context="תמונה של דירה בשלבי שיפוץ כללי - צוות עובדים על קירות, תקרות ורצפות" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="שיפוצים כלליים לדירה" class="service-img" style="width: auto; max-width: 100%; height: auto !important; max-height: none !important; object-fit: contain !important; object-position: 50% 50%; display: block; margin-left: auto; margin-right: auto;" data-element-type="image" data-element-id="img-1768384826606-8vfm9chg0" data-i18n-alt="home_alt_56" data-zappy-base64-stripped="true" loading="lazy" decoding="async" fetchpriority="low">
-<h3 data-i18n="home_h3_16">שיפוצים כלליים</h3>
-<p style="color: #00B3B3;" data-i18n="home_p_30">שיפוצים מקיפים לדירות, בתים ומשרדים. מטיח, צבע, חשמל, ריצוף וכל עבודות הגמר.</p>
-</div>
-</div><div class="zappy-inserted-element" id="zappy-element-1774246435302-pwlwsvgba" data-element-id="zappy-element-1774246435302-pwlwsvgba" data-element-type="image" data-zappy-newly-inserted="true" style="max-width: 1400px; margin: 20px auto;"><img src="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE4MCIgdmlld0JveD0iMCAwIDMyMCAxODAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHJlY3Qgd2lkdGg9IjMyMCIgaGVpZ2h0PSIxODAiIGZpbGw9IiNFOEU4RTgiLz48cmVjdCB4PSIzMCIgeT0iMTUiIHdpZHRoPSIyNjAiIGhlaWdodD0iMTUwIiByeD0iNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOUU5RTlFIiBzdHJva2Utd2lkdGg9IjQiLz48Y2lyY2xlIGN4PSI3NSIgY3k9IjUwIiByPSIxNSIgZmlsbD0iIzlFOUU5RSIvPjxwYXRoIGQ9Ik03NSAxMDAgTDEwNSA3MCBMMTM1IDkwIEwxNTAgNzUgTDE4MCA5MCBMMjI1IDUwIEwyNzUgODAgTDI3NSAxNTAgTDQ1IDE1MCBMNDUgMTE1IFoiIGZpbGw9IiNCMEIwQjAiLz48cGF0aCBkPSJNMTM1IDkwIEwxNTAgNzUgTDE4MCA5MCBMMjI1IDUwIEwyNzUgODAgTDI3NSAxNTAgTDEzNSAxNTAgWiIgZmlsbD0iIzlFOUU5RSIvPjwvc3ZnPg==" alt="Image" style="width: 320px; height: 180px; border-radius: 8px; max-width: 100%; object-fit: cover; margin: 20px auto; cursor: pointer !important; display: block;" data-element-type="image" data-element-id="zappy-element-1774246435302-pwlwsvgba" id="zappy-element-1774246435302-pwlwsvgba" class="zappy-editable-image" loading="lazy" decoding="async" fetchpriority="low"></div>
-<p class="zappy-editable" data-i18n="home_link_40"><a href="/services" class="btn-secondary" data-element-type="button" data-element-id="btn-1768384826603-n2hlazidb" data-native-element="true" data-i18n="home_link_40">כל השירותים שלנו</a>
-</p></div>
-</section>
 <section class="process-section">
 <div class="container">
 <h2 data-i18n="home_h2_5">התהליך שלנו - פשוט ושקוף</h2>
@@ -2540,6 +2541,100 @@ html[lang="ar"] .nav-cta-container {
 </div>
 </div>
 </section>
+
+<section class="polymer-section" aria-labelledby="polymer-heading" id="polymer-section" style="direction: rtl;">
+  <div class="polymer-container">
+    <div class="polymer-grid">
+      <div class="polymer-content">
+        <p data-i18n="home_h3_10"><span class="polymer-badge">שירות מקצועי</span>
+        </p><h2 id="polymer-heading" class="polymer-title" data-i18n="new_h2_157">חיפוי פולימרי לקירות</h2>
+        <p class="polymer-subtitle" data-i18n="new_p_158">מיקרוטופינג / גרנוליט — ציפוי דקורטיבי עמיד למים במראה בטון או מינרלי מודרני</p>
+        <div class="polymer-description">
+          <p data-i18n="new_p_159">ציפוי פולימרי יוקרתי המעניק לקירות מראה דוגמאות, שיש, קרמיקה, בטון מוחלק, מינרלי ועכשווי — ללא צורך בהחלפת אריחים או הריסה. <br>            הפתרון המושלם למקלחות, אמבטיות, מטבחים וכל חלל רטוב, עם עמידות מלאה למים, כתמים ועובש.</p>
+          <p data-i18n="new_p_160">אנו מתמחים ביישום מיקרוטופינג וגרנוליט ברמת גימור גבוהה, בגוונים מותאמים אישית — מכחול כהה עמוק ועד אפור בהיר עדין. <br>            התוצאה: משטח חלק, אחיד וקל לניקוי, שמשדרג כל חלל למראה מודרני ויוקרתי.</p>
+        </div>
+        <ul class="polymer-features"><li class="polymer-feature-item" data-grid-item-index="0">
+            <svg class="polymer-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" data-element-type="icon" data-element-id="icon-1796894322215-e1vxa8qh6" data-icon-type="svg" style="cursor: pointer;">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_161">עמידות מלאה למים ולחות</span>
+          </li><li class="polymer-feature-item" data-grid-item-index="1">
+            <svg class="polymer-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" data-element-type="icon" data-element-id="icon-1796894322216-mvzk8ww0y" data-icon-type="svg" style="cursor: pointer;">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_162">מראה בטון / מינרלי יוקרתי</span>
+          </li><li class="polymer-feature-item" data-grid-item-index="2">
+            <svg class="polymer-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" data-element-type="icon" data-element-id="icon-1796894322216-ge3v25aop" data-icon-type="svg" style="cursor: pointer;">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_163">יישום ללא הריסה או החלפת אריחים</span>
+          </li><li class="polymer-feature-item" data-grid-item-index="3">
+            <svg class="polymer-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" data-element-type="icon" data-element-id="icon-1796894322216-tflvti12p" data-icon-type="svg" style="cursor: pointer;">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_164">גוונים מותאמים אישית</span>
+          </li></ul>
+        <div class="polymer-cta">
+          <a href="#contact" class="polymer-btn" aria-label="צור קשר לייעוץ חינם לחיפוי פולימרי" data-i18n="new_a_165" data-element-type="button" data-element-id="btn-1796894322210-263phjaro" data-native-element="true" style="outline: none;">לקבלת ייעוץ חינם</a>
+          <span class="polymer-phone" aria-label="מספר טלפון ליצירת קשר" data-i18n="new_span_166">או חייגו: 050-6767646</span>
+        </div>
+      </div>
+      <div class="polymer-image-wrapper">
+        <img data-placeholder="polymer-bathroom-1" data-context="Modern bathroom with polymer microtopping wall coating in dark blue and light gray tones, walk-in shower with seamless concrete-look walls, minimalist design, warm ambient lighting, high-end residential interior" src="/assets/image-1796894076388-n6tor1.webp?v=1796894076388" alt="חדר אמבטיה מודרני עם חיפוי פולימרי בגווני כחול כהה ואפור בהיר" class="polymer-image" data-element-type="image" data-element-id="img-1796894322217-kbf5tpahy" loading="lazy" decoding="async" fetchpriority="low">
+        <div class="polymer-image-caption" aria-hidden="true" data-i18n="new_div_167"><span style="color: rgb(26, 26, 26) !important;">חיפוי פולימרי — חדר אמבטיה</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="harel-deck-section" dir="rtl" aria-labelledby="deck-section-title">
+  <div class="harel-deck-container">
+    <div class="harel-deck-grid">
+      <div class="harel-deck-content">
+        <span class="harel-deck-eyebrow" data-i18n="new_span_168">שירותי דקים מקצועיים</span>
+        <h2 id="deck-section-title" class="harel-deck-title" data-i18n="new_h2_169">בניית דק עץ ודק סינתטי</h2>
+        <p class="harel-deck-description" data-i18n="new_p_170">
+          בהראל פרו אנו מתמחים בתכנון והקמת דקים איכותיים לגינות, מרפסות, גגות ואזורי בריכה. 
+          אנו מספקים פתרון מלא הכולל ייעוץ מקצועי, הקמת תשתית יציבה, הנחת דק מעץ טבעי או פלטות סינתטיות מתקדמות, 
+          גימור בצביעה או שמן הגנה ייעודי, ושילוב תאורת אווירה חכמה. 
+          כל פרויקט מבוצע בסטנדרטים הגבוהים ביותר, תוך שימוש בחומרים עמידים לתנאי מזג האוויר הישראליים.
+        </p>
+        <ul class="harel-deck-features" aria-label="יתרונות שירות בניית הדק">
+          <li class="harel-deck-feature-item">
+            <svg class="harel-deck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_171">תכנון וייעוץ מותאם אישית</span>
+          </li>
+          <li class="harel-deck-feature-item">
+            <svg class="harel-deck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_172">עץ טבעי ופלטות סינתטיות איכותיות</span>
+          </li>
+          <li class="harel-deck-feature-item">
+            <svg class="harel-deck-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+            <span data-i18n="new_span_173">צביעה, שמן הגנה ותאורה משולבת</span>
+          </li>
+        </ul>
+        <a href="#contact" class="harel-deck-cta" aria-label="צור קשר לקבלת הצעת מחיר לבניית דק" data-i18n="new_a_174">קבלו הצעת מחיר חינם</a>
+      </div>
+      <div class="harel-deck-image-wrapper">
+        <img data-placeholder="section-deck-1" data-context="דק עץ יפהפה בגינה פרטית עם תאורת אווירה משולבת, צמחייה ירוקה מסביב, שעת ערב נעימה, עיצוב מודרני" src="/assets/image-1796894095471-6lrq0p.webp?v=1796894095471" alt="דק עץ בגינה עם תאורה משולבת" class="harel-deck-image" loading="lazy" decoding="async" fetchpriority="low">
+        <div class="harel-deck-image-badge" aria-hidden="true" data-i18n="new_div_175">
+          <span class="harel-deck-badge-icon">★</span>
+          <span>איכות ללא פשרות</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+
+
+
 <section class="cta-section">
 <div class="container">
 <h2 data-i18n="home_h2_6">מוכנים להתחיל את הפרויקט שלכם?</h2>
@@ -2705,6 +2800,13 @@ html[lang="ar"] .nav-cta-container {
 
 
 
+
+
+
+
+
+
+
 <!-- i18next Multi-Language Support -->
 <script>
 (function() {
@@ -2770,6 +2872,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "קוד קופון",
       "ecom_couponExpired": "הקופון פג תוקף",
       "ecom_couponMinOrder": "סכום הזמנה מינימלי",
+      "ecom_couponNotApplicable": "הקופון הזה לא חל על המוצרים בעגלה",
       "ecom_coursesCatalogEmpty": "אין קורסים זמינים עדיין.",
       "ecom_coursesCatalogError": "נכשל בטעינת הקורסים.",
       "ecom_coursesCatalogSubtitle": "עיינו בספריית הקורסים המלאה שלנו.",
@@ -3039,6 +3142,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 הראל פרו - שיפוצים, אחזקה, וניקיון. כל הזכויות שמורות.",
       "new_a_100": "לקבלת הצעת מחיר ללא התחייבות",
       "new_a_137": "צרו קשר עכשיו",
+      "new_a_165": "לקבלת ייעוץ חינם",
+      "new_a_174": "קבלו הצעת מחיר חינם",
       "new_h1_80": "שרותי ניקיון ואחזקה",
       "new_h1_98": "שירותי ניקיון ואחזקה מקצועיים",
       "new_h2_68": "שירותי ניקיון ואחזקה",
@@ -3072,6 +3177,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "צוות מקצועי עם ניסיון עשיר בכל סוגי העבודות.",
       "new_p_134": "הצעת מחיר ברורה מראש, ללא הפתעות.",
       "new_p_136": "מענה מהיר וזמינות גם במצבי חירום.",
+      "new_p_146": "טקסט כאן",
+      "new_p_147": "חיפוי פולימרי",
+      "new_p_148": "הזן את טקסט הפסקה שלך...",
+      "new_p_150": "שירות חיפוי פולימרי (מיקרוטופינג / גרנוליט) לקירות – ציפוי דקורטיבי עמיד למים המעניק מראה בטון או מינרלי מודרני למקלחות, אמבטיות, מטבחים וחללים רטובים.",
+      "new_p_151": "כולל הכנת תשתית, יישום שכבות פולימריות, איטום מלא וגימור מט או מבריק.",
+      "new_p_152": "צבעים התואמים לאתר: כחול כהה (#2c3e50) ורקע תכלת (#ecf0f1).",
+      "new_p_154": "בניית דקים מעץ ופלטות דק סינתטיות לגינות, מרפסות, גגות ובריכות – תכנון, הקמת תשתית, הנחת דק איכותי, צביעה ושמן הגנה ותאורה משולבת.",
+      "new_p_155": "צוות המומחים שלנו מלווה אתכם לאורך כל הדרך – החל משלב התכנון והמדידה, דרך הכנת התשתית המקצועית, ועד להנחת הדק בגימור מושלם. אנו משתמשים בחומרים איכותיים בלבד ומבטיחים עמידות לאורך שנים.",
+      "new_p_156": "בין אם אתם מעוניינים בדק עץ טבעי למראה חם וכפרי, או בפלטות דק סינתטיות לתחזוקה מינימלית – אנו נתאים לכם את הפתרון המושלם, כולל צביעה, שמן הגנה ותאורה משולבת ליצירת אווירה מושלמת.",
+      "new_p_158": "מיקרוטופינג / גרנוליט — ציפוי דקורטיבי עמיד למים במראה בטון או מינרלי מודרני",
+      "new_p_159": "ציפוי פולימרי יוקרתי המעניק לקירות מראה דוגמאות, שיש, קרמיקה, בטון מוחלק, מינרלי ועכשווי — ללא צורך בהחלפת אריחים או הריסה. \n            הפתרון המושלם למקלחות, אמבטיות, מטבחים וכל חלל רטוב, עם עמידות מלאה למים, כתמים ועובש.",
+      "new_p_160": "אנו מתמחים ביישום מיקרוטופינג וגרנוליט ברמת גימור גבוהה, בגוונים מותאמים אישית — מכחול כהה עמוק ועד אפור בהיר עדין. \n            התוצאה: משטח חלק, אחיד וקל לניקוי, שמשדרג כל חלל למראה מודרני ויוקרתי.",
+      "new_p_170": "בהראל פרו אנו מתמחים בתכנון והקמת דקים איכותיים לגינות, מרפסות, גגות ואזורי בריכה. \n          אנו מספקים פתרון מלא הכולל ייעוץ מקצועי, הקמת תשתית יציבה, הנחת דק מעץ טבעי או פלטות סינתטיות מתקדמות, \n          גימור בצביעה או שמן הגנה ייעודי, ושילוב תאורת אווירה חכמה. \n          כל פרויקט מבוצע בסטנדרטים הגבוהים ביותר, תוך שימוש בחומרים עמידים לתנאי מזג האוויר הישראליים.",
       "about_h1_1": "הראל פרו - שיפוצים, אחזקה, וניקיון.",
       "about_h2_2": "איך הכל התחיל",
       "about_h2_3": "הערכים שמנחים אותנו",
@@ -3116,6 +3234,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "שירותי ניקיון",
       "new_h2_115": "שירותי אחזקה ותיקונים",
       "new_h2_129": "למה לבחור בהראל פרו?",
+      "new_h2_149": "חיפוי פולימרי לקירות",
+      "new_h2_153": "עבודות בניית דק",
+      "new_h2_157": "חיפוי פולימרי לקירות",
+      "new_h2_169": "בניית דק עץ ודק סינתטי",
       "new_h3_103": "ניקיון בתים ודירות",
       "new_h3_105": "ניקיון משרדים ועסקים",
       "new_h3_107": "ניקיון מוסדי",
@@ -3125,6 +3247,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ אמינות וניסיון",
       "new_h3_133": "✓ שקיפות מלאה",
       "new_h3_135": "✓ זמינות גבוהה",
+      "new_h3_145": "כותרת משנה",
       "new_h4_117": "אינסטלציה",
       "new_h4_119": "חשמל",
       "new_h4_121": "צביעה וטיח",
@@ -3175,6 +3298,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "שיפוץ חדרי אמבטיה",
       "home_nav_52": "מדריך שיפוץ אמבטיה",
       "home_nav_53": "צור קשר",
+      "new_div_167": "<span>חיפוי פולימרי — חדר אמבטיה</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>איכות ללא פשרות</span>",
       "new_span_67": "הראל פרו — שיפוצים, אחזקה וניקיון",
       "terms_h2_10": "9. שינוי תנאי השימוש",
       "terms_h2_11": "10. סיום השירות",
@@ -3261,6 +3386,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "נגישות",
       "home_link_44": "תנאי שימוש",
       "home_link_45": "Zappy",
+      "new_span_161": "עמידות מלאה למים ולחות",
+      "new_span_162": "מראה בטון / מינרלי יוקרתי",
+      "new_span_163": "יישום ללא הריסה או החלפת אריחים",
+      "new_span_164": "גוונים מותאמים אישית",
+      "new_span_166": "או חייגו: 050-6767646",
+      "new_span_168": "שירותי דקים מקצועיים",
+      "new_span_171": "תכנון וייעוץ מותאם אישית",
+      "new_span_172": "עץ טבעי ופלטות סינתטיות איכותיות",
+      "new_span_173": "צביעה, שמן הגנה ותאורה משולבת",
       "privacy_h1_1": "הראל פרו - שיפוצים, אחזקה, וניקיון.",
       "privacy_h2_2": "1. איסוף מידע",
       "privacy_h2_3": "2. שימוש במידע",
@@ -3745,6 +3879,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "שיפוץ חדרי אמבטיה",
       "bathroom_renovation_guide_nav_50": "מדריך שיפוץ אמבטיה",
       "bathroom_renovation_guide_nav_51": "צור קשר",
+      "gallery_h2_2-dup-1796893394367-0": "אהבתם את מה שראיתם?",
+      "gallery_p_17-dup-1796893394367-1": "אנחנו כאן כדי להפוך גם את החלום שלכם למציאות. צרו קשר לקבלת הצעת מחיר.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "קבלו הצעת מחיר לשיפוץ",
       "bathroom_renovation_guide_link_34": "צור קשר לייעוץ חינם",
@@ -3753,6 +3889,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "נגישות",
       "bathroom_renovation_guide_link_38": "תנאי שימוש",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "צרו קשר עכשיו",
       "bathroom_renovation_guide_page_title": "מדריך שיפוץ חדרי אמבטיה | שיפוצים פלוס",
       "bathroom_renovation_meta_description": "מתכננים שיפוץ חדרי אמבטיה? שיפוצים 2000 מציעים שירותי שיפוץ מקצועיים, החלפת צנרת, איטום ועיצוב מודרני. קבלו הצעת מחיר משתלמת מקבלן אמין.",
       "bathroom_renovation_guide_meta_description": "המדריך המלא לתכנון וביצוע שיפוץ חדרי אמבטיה. כל מה שצריך לדעת על שלבי העבודה, בחירת קבלן שיפוצים אמין, עלויות ועיצוב החדר החדש שלכם.",
@@ -3827,6 +3964,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "Coupon Code",
       "ecom_couponExpired": "Coupon has expired",
       "ecom_couponMinOrder": "Minimum order amount",
+      "ecom_couponNotApplicable": "This coupon does not apply to the items in your cart",
       "ecom_coursesCatalogEmpty": "No courses available yet.",
       "ecom_coursesCatalogError": "Failed to load courses.",
       "ecom_coursesCatalogSubtitle": "Browse our full course library.",
@@ -4097,6 +4235,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 Harel Pro - Renovations, Maintenance, and Cleaning. All rights reserved.",
       "new_a_100": "Get a Free, No-Obligation Quote",
       "new_a_137": "Contact Us Now",
+      "new_a_165": "Get a free consultation",
+      "new_a_174": "Get a Free Quote",
       "new_h1_80": "Cleaning and Maintenance Services",
       "new_h1_98": "Professional Cleaning & Maintenance Services",
       "new_h2_68": "Cleaning & Maintenance Services",
@@ -4130,6 +4270,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "A professional team with extensive experience across all types of work.",
       "new_p_134": "A clear upfront quote, with no surprises.",
       "new_p_136": "Fast response and availability even in emergency situations.",
+      "new_p_146": "Text here",
+      "new_p_147": "Polymer Cladding",
+      "new_p_148": "Enter your paragraph text...",
+      "new_p_150": "Polymer cladding service (microtopping / granolith) for walls – a waterproof decorative coating that gives a modern concrete or mineral look to showers, bathtubs, kitchens, and wet areas.",
+      "new_p_151": "Includes substrate preparation, application of polymer layers, full waterproofing, and matte or glossy finish.",
+      "new_p_152": "Colors matching the site: dark blue (#2c3e50) and light blue background (#ecf0f1).",
+      "new_p_154": "Construction of wooden decks and synthetic deck tiles for gardens, balconies, rooftops, and pools – planning, foundation installation, quality deck laying, painting and protective oil, and integrated lighting.",
+      "new_p_155": "Our team of experts accompanies you every step of the way – from the planning and measuring stage, through professional foundation preparation, to laying the deck with a perfect finish. We use only high-quality materials and guarantee durability for years to come.",
+      "new_p_156": "Whether you're interested in a natural wood deck for a warm, rustic look, or synthetic deck tiles for minimal maintenance – we will tailor the perfect solution for you, including painting, protective oil, and integrated lighting to create the perfect atmosphere.",
+      "new_p_158": "Microtoping / Granolite — Waterproof Decorative Coating with a Modern Concrete or Mineral Look",
+      "new_p_159": "A luxurious polymer coating that gives walls the appearance of patterns, marble, ceramic, smooth concrete, mineral, and contemporary finishes — without the need to replace tiles or demolish. \n            The perfect solution for showers, bathtubs, kitchens, and any wet space, with full resistance to water, stains, and mold.",
+      "new_p_160": "We specialize in applying Microtoping and Granolite at a high finishing level, in custom shades — from deep dark blue to soft light gray. \n            The result: a smooth, uniform, and easy-to-clean surface that upgrades any space to a modern and luxurious look.",
+      "new_p_170": "At Harel Pro, we specialize in designing and building high-quality decks for gardens, balconies, rooftops, and pool areas. \n          We provide a complete solution including professional consultation, stable foundation construction, installation of natural wood or advanced composite boards, \n          finishing with dedicated protective paint or oil, and integration of smart ambient lighting. \n          Every project is executed to the highest standards, using materials that are durable against Israeli weather conditions.",
       "about_h1_1": "Harel Pro - Renovations, Maintenance, and Cleaning.",
       "about_h2_2": "How It All Started",
       "about_h2_3": "The Values That Guide Us",
@@ -4174,6 +4327,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "Cleaning Services",
       "new_h2_115": "Maintenance & Repair Services",
       "new_h2_129": "Why Choose Harel Pro?",
+      "new_h2_149": "Polymer Wall Cladding",
+      "new_h2_153": "Deck Construction Work",
+      "new_h2_157": "Polymer Wall Cladding",
+      "new_h2_169": "Wood Deck & Composite Deck Construction",
       "new_h3_103": "Home & Apartment Cleaning",
       "new_h3_105": "Office & Business Cleaning",
       "new_h3_107": "Institutional Cleaning",
@@ -4183,6 +4340,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ Reliability & Experience",
       "new_h3_133": "✓ Full Transparency",
       "new_h3_135": "✓ High Availability",
+      "new_h3_145": "Subtitle",
       "new_h4_117": "Plumbing",
       "new_h4_119": "Electrical",
       "new_h4_121": "Painting & Plastering",
@@ -4233,6 +4391,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "Bathroom Renovation",
       "home_nav_52": "Bathroom Renovation Guide",
       "home_nav_53": "Contact Us",
+      "new_div_167": "<span>Polymer Cladding — Bathroom</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>Uncompromising Quality</span>",
       "new_span_67": "Harel Pro — Renovations, Maintenance & Cleaning",
       "terms_h2_10": "9. Modification of Terms of Use",
       "terms_h2_11": "10. Service Termination",
@@ -4319,6 +4479,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "Accessibility",
       "home_link_44": "Terms of Use",
       "home_link_45": "Zappy",
+      "new_span_161": "Full resistance to water and moisture",
+      "new_span_162": "Luxurious concrete / mineral appearance",
+      "new_span_163": "Application without demolition or tile replacement",
+      "new_span_164": "Custom shades",
+      "new_span_166": "Or call: 050-6767646",
+      "new_span_168": "Professional Deck Services",
+      "new_span_171": "Personalized Planning & Consultation",
+      "new_span_172": "Natural Wood & High-Quality Composite Boards",
+      "new_span_173": "Paint, Protective Oil & Integrated Lighting",
       "privacy_h1_1": "Harel Pro - Renovations, Maintenance, and Cleaning.",
       "privacy_h2_2": "1. Information Collection",
       "privacy_h2_3": "2. Use of Information",
@@ -4803,6 +4972,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "Bathroom Renovations",
       "bathroom_renovation_guide_nav_50": "Bathroom Renovation Guide",
       "bathroom_renovation_guide_nav_51": "Contact Us",
+      "gallery_h2_2-dup-1796893394367-0": "Liked what you saw?",
+      "gallery_p_17-dup-1796893394367-1": "We're here to turn your dream into reality too. Contact us for a quote.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "Get a Renovation Quote",
       "bathroom_renovation_guide_link_34": "Contact for Free Consultation",
@@ -4811,6 +4982,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "Accessibility",
       "bathroom_renovation_guide_link_38": "Terms of Use",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "Contact Us Now",
       "bathroom_renovation_guide_page_title": "Bathroom Renovation Guide | Shiputzim Plus",
       "bathroom_renovation_meta_description": "Planning bathroom renovations? שיפוצים 2000 offers professional renovation services, pipe replacement, waterproofing, and modern design. Get a competitive quote from a reliable contractor.",
       "bathroom_renovation_guide_meta_description": "The complete guide to planning and executing bathroom renovations. Everything you need to know about work stages, choosing a reliable renovation contractor, costs, and designing your new room.",
@@ -4886,6 +5058,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "Coupon Code",
       "ecom_couponExpired": "Coupon has expired",
       "ecom_couponMinOrder": "Minimum order amount",
+      "ecom_couponNotApplicable": "Этот купон не действует на товары в корзине",
       "ecom_coursesCatalogEmpty": "Курсы пока недоступны.",
       "ecom_coursesCatalogError": "Не удалось загрузить курсы.",
       "ecom_coursesCatalogSubtitle": "Просмотрите нашу полную библиотеку курсов.",
@@ -5155,6 +5328,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 Harel Pro - Ремонт, Обслуживание и Уборка. Все права защищены.",
       "new_a_100": "Получить бесплатное предложение без обязательств",
       "new_a_137": "Свяжитесь с нами сейчас",
+      "new_a_165": "Получить бесплатную консультацию",
+      "new_a_174": "Получите бесплатное предложение",
       "new_h1_80": "Услуги по уборке и обслуживанию",
       "new_h1_98": "Профессиональные услуги по уборке и обслуживанию",
       "new_h2_68": "Услуги уборки и обслуживания",
@@ -5188,6 +5363,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "Профессиональная команда с богатым опытом во всех видах работ.",
       "new_p_134": "Чёткое предложение заранее, без сюрпризов.",
       "new_p_136": "Быстрый отклик и доступность даже в экстренных ситуациях.",
+      "new_p_146": "Текст здесь",
+      "new_p_147": "Полимерная облицовка",
+      "new_p_148": "Введите текст вашего абзаца...",
+      "new_p_150": "Услуга полимерного покрытия (микротопинг / гранолит) для стен – декоративное водостойкое покрытие, придающее современный вид под бетон или минеральную поверхность для душевых, ванных комнат, кухонь и влажных помещений.",
+      "new_p_151": "Включает подготовку основания, нанесение полимерных слоёв, полную гидроизоляцию и матовую или глянцевую отделку.",
+      "new_p_152": "Цвета, соответствующие сайту: тёмно-синий (#2c3e50) и голубой фон (#ecf0f1).",
+      "new_p_154": "Строительство террас из дерева и синтетических декинговых панелей для садов, балконов, крыш и бассейнов – проектирование, возведение основания, укладка качественного декинга, покраска, защитное масло и встроенное освещение.",
+      "new_p_155": "Наша команда специалистов сопровождает вас на каждом этапе – начиная с проектирования и замеров, через подготовку профессионального основания и заканчивая укладкой декинга с безупречной отделкой. Мы используем только качественные материалы и гарантируем долговечность на долгие годы.",
+      "new_p_156": "Независимо от того, предпочитаете ли вы натуральный деревянный декинг для тёплого и уютного вида или синтетические панели с минимальным уходом – мы подберём для вас идеальное решение, включая покраску, защитное масло и встроенное освещение для создания неповторимой атмосферы.",
+      "new_p_158": "Микротопинг / Гранолит — декоративное водостойкое покрытие с видом современного бетона или минерала",
+      "new_p_159": "Роскошное полимерное покрытие, придающее стенам вид мрамора, керамики, гладкого бетона, минеральной и современной отделки — без замены плитки или сноса. \n            Идеальное решение для душевых, ванных комнат, кухонь и любых влажных помещений с полной устойчивостью к воде, пятнам и плесени.",
+      "new_p_160": "Мы специализируемся на нанесении микротопинга и гранолита с высоким качеством отделки, в индивидуально подобранных оттенках — от глубокого тёмно-синего до нежного светло-серого. \n            Результат: гладкая, однородная и лёгкая в уходе поверхность, которая придаёт любому пространству современный и роскошный вид.",
+      "new_p_170": "В Harel Pro мы специализируемся на проектировании и строительстве качественных террас для садов, балконов, крыш и зон у бассейна. \n          Мы предоставляем комплексное решение, включающее профессиональную консультацию, возведение надёжного основания, укладку натурального дерева или современных синтетических панелей, \n          финишную отделку покраской или защитным маслом, а также интеграцию умного декоративного освещения. \n          Каждый проект выполняется по высочайшим стандартам с использованием материалов, устойчивых к израильским климатическим условиям.",
       "about_h1_1": "Harel Pro - ремонт, обслуживание и уборка.",
       "about_h2_2": "Как все началось",
       "about_h2_3": "Ценности, которые нас направляют",
@@ -5232,6 +5420,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "Услуги по уборке",
       "new_h2_115": "Услуги по обслуживанию и ремонту",
       "new_h2_129": "Почему стоит выбрать Harel Pro?",
+      "new_h2_149": "Полимерное покрытие для стен",
+      "new_h2_153": "Строительство террас (дек)",
+      "new_h2_157": "Полимерное покрытие для стен",
+      "new_h2_169": "Строительство деревянных и синтетических террас",
       "new_h3_103": "Уборка домов и квартир",
       "new_h3_105": "Уборка офисов и предприятий",
       "new_h3_107": "Институциональная уборка",
@@ -5241,6 +5433,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ Надёжность и опыт",
       "new_h3_133": "✓ Полная прозрачность",
       "new_h3_135": "✓ Высокая доступность",
+      "new_h3_145": "Подзаголовок",
       "new_h4_117": "Сантехника",
       "new_h4_119": "Электрика",
       "new_h4_121": "Покраска и штукатурка",
@@ -5291,6 +5484,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "Ремонт ванных комнат",
       "home_nav_52": "Руководство по ремонту ванной",
       "home_nav_53": "Связаться с нами",
+      "new_div_167": "<span>Полимерное покрытие — ванная комната</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>Качество без компромиссов</span>",
       "new_span_67": "Харел Про — ремонт, обслуживание и уборка",
       "terms_h2_10": "9. Изменение условий использования",
       "terms_h2_11": "10. Прекращение обслуживания",
@@ -5377,6 +5572,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "Доступность",
       "home_link_44": "Условия использования",
       "home_link_45": "Zappy",
+      "new_span_161": "Полная устойчивость к воде и влаге",
+      "new_span_162": "Роскошный вид бетона / минерала",
+      "new_span_163": "Нанесение без сноса или замены плитки",
+      "new_span_164": "Индивидуально подобранные оттенки",
+      "new_span_166": "или позвоните: 050-6767646",
+      "new_span_168": "Профессиональные услуги по устройству террас",
+      "new_span_171": "Индивидуальное проектирование и консультация",
+      "new_span_172": "Натуральное дерево и качественные синтетические панели",
+      "new_span_173": "Покраска, защитное масло и встроенное освещение",
       "privacy_h1_1": "Harel Pro - ремонт, обслуживание и уборка.",
       "privacy_h2_2": "1. Сбор информации",
       "privacy_h2_3": "2. Использование информации",
@@ -5861,6 +6065,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "Ремонт ванных комнат",
       "bathroom_renovation_guide_nav_50": "Руководство по ремонту ванной",
       "bathroom_renovation_guide_nav_51": "Связаться с нами",
+      "gallery_h2_2-dup-1796893394367-0": "Понравилось то, что увидели?",
+      "gallery_p_17-dup-1796893394367-1": "Мы здесь, чтобы воплотить и вашу мечту в реальность. Свяжитесь с нами для получения сметы.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "Получить смету на ремонт",
       "bathroom_renovation_guide_link_34": "Связаться для бесплатной консультации",
@@ -5869,6 +6075,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "Доступность",
       "bathroom_renovation_guide_link_38": "Условия использования",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "Свяжитесь с нами сейчас",
       "bathroom_renovation_guide_page_title": "Руководство по ремонту ванных комнат | Шипуцим Плюс",
       "bathroom_renovation_meta_description": "Планируете ремонт ванных комнат? שיפוצים 2000 предлагает профессиональные услуги ремонта, замену труб, гидроизоляцию и современный дизайн. Получите выгодную смету от надёжного подрядчика.",
       "bathroom_renovation_guide_meta_description": "Полное руководство по планированию и выполнению ремонта ванных комнат. Всё, что нужно знать об этапах работы, выборе надёжного подрядчика по ремонту, стоимости и дизайне вашей новой комнаты.",
@@ -5944,6 +6151,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "Coupon Code",
       "ecom_couponExpired": "Coupon has expired",
       "ecom_couponMinOrder": "Minimum order amount",
+      "ecom_couponNotApplicable": "هذا الكوبون لا ينطبق على المنتجات في السلة",
       "ecom_coursesCatalogEmpty": "لا توجد دورات متاحة بعد.",
       "ecom_coursesCatalogError": "فشل في تحميل الدورات.",
       "ecom_coursesCatalogSubtitle": "تصفح مكتبة الدورات الكاملة لدينا.",
@@ -6213,6 +6421,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 هرال برو - تجديدات، صيانة، وتنظيف. جميع الحقوق محفوظة.",
       "new_a_100": "للحصول على عرض سعر بدون التزام",
       "new_a_137": "تواصل معنا الآن",
+      "new_a_165": "للحصول على استشارة مجانية",
+      "new_a_174": "احصل على عرض سعر مجاني",
       "new_h1_80": "خدمات النظافة والصيانة",
       "new_h1_98": "خدمات تنظيف وصيانة احترافية",
       "new_h2_68": "خدمات التنظيف والصيانة",
@@ -6246,6 +6456,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "فريق محترف بخبرة واسعة في جميع أنواع الأعمال.",
       "new_p_134": "عرض سعر واضح مسبقاً، بدون مفاجآت.",
       "new_p_136": "استجابة سريعة وتوافر حتى في حالات الطوارئ.",
+      "new_p_146": "النص هنا",
+      "new_p_147": "تكسية بوليمرية",
+      "new_p_148": "أدخل نص الفقرة الخاص بك...",
+      "new_p_150": "خدمة التكسية البوليمرية (ميكروتوبينج / غرانوليت) للجدران – طلاء ديكوري مقاوم للماء يمنح مظهراً عصرياً يشبه الخرسانة أو المعادن للحمامات، وأحواض الاستحمام، والمطابخ، والمساحات الرطبة.",
+      "new_p_151": "يشمل تحضير القاعدة، وتطبيق طبقات بوليمرية، وعزل كامل، وتشطيب مطفأ أو لامع.",
+      "new_p_152": "الألوان المتوافقة مع الموقع: أزرق داكن (#2c3e50) وخلفية سماوية (#ecf0f1).",
+      "new_p_154": "بناء أسطح خشبية وألواح ديك اصطناعية للحدائق والشرفات والأسطح وحمامات السباحة – تخطيط، إنشاء البنية التحتية، تركيب ديك عالي الجودة، الطلاء وزيت الحماية والإضاءة المدمجة.",
+      "new_p_155": "فريق خبرائنا يرافقكم طوال الطريق – بدءاً من مرحلة التخطيط والقياس، مروراً بإعداد البنية التحتية الاحترافية، وصولاً إلى تركيب الديك بإتقان تام. نستخدم مواد عالية الجودة فقط ونضمن المتانة لسنوات طويلة.",
+      "new_p_156": "سواء كنتم ترغبون في ديك خشب طبيعي للمظهر الدافئ والريفي، أو ألواح ديك اصطناعية للصيانة الأدنى – سنوفر لكم الحل المثالي، بما في ذلك الطلاء وزيت الحماية والإضاءة المدمجة لخلق أجواء مثالية.",
+      "new_p_158": "ميكروتوبينج / غرانوليت — طلاء ديكوري مقاوم للماء بمظهر الخرسانة أو المعدن الحديث",
+      "new_p_159": "طلاء بوليمري فاخر يمنح الجدران مظهر الأنماط والرخام والسيراميك والخرسانة المصقولة والمعدني والعصري — دون الحاجة إلى استبدال البلاط أو الهدم. \n            الحل المثالي للحمامات والأحواض والمطابخ وكل مساحة رطبة، مع مقاومة كاملة للماء والبقع والعفن.",
+      "new_p_160": "نتخصص في تطبيق الميكروتوبينج والغرانوليت بمستوى تشطيب عالٍ، بألوان مخصصة — من الأزرق الداكن العميق إلى الرمادي الفاتح الناعم. \n            النتيجة: سطح أملس وموحد وسهل التنظيف، يرقى بكل مساحة إلى مظهر عصري وفاخر.",
+      "new_p_170": "في هرال برو نتخصص في تصميم وإنشاء أسطح ديك عالية الجودة للحدائق والشرفات والأسطح ومناطق المسابح. \n          نقدم حلاً متكاملاً يشمل الاستشارة المهنية، وإنشاء بنية تحتية متينة، وفرش الديك بالخشب الطبيعي أو الألواح الصناعية المتطورة، \n          والتشطيب بالطلاء أو زيت الحماية المخصص، ودمج إضاءة أجواء ذكية. \n          كل مشروع يُنفَّذ وفق أعلى المعايير، مع استخدام مواد مقاومة لظروف الطقس الإسرائيلية.",
       "about_h1_1": "هرال برو - تجديدات، صيانة، ونظافة.",
       "about_h2_2": "كيف بدأ كل شيء",
       "about_h2_3": "القيم التي توجهنا",
@@ -6290,6 +6513,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "خدمات التنظيف",
       "new_h2_115": "خدمات الصيانة والإصلاحات",
       "new_h2_129": "لماذا تختار هراל פרו؟",
+      "new_h2_149": "تكسية بوليمرية للجدران",
+      "new_h2_153": "أعمال بناء الديك",
+      "new_h2_157": "تكسية بوليمرية للجدران",
+      "new_h2_169": "بناء ديك خشبي وديك صناعي",
       "new_h3_103": "تنظيف المنازل والشقق",
       "new_h3_105": "تنظيف المكاتب والمحلات التجارية",
       "new_h3_107": "التنظيف المؤسسي",
@@ -6299,6 +6526,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ الموثوقية والخبرة",
       "new_h3_133": "✓ شفافية كاملة",
       "new_h3_135": "✓ توافر عالٍ",
+      "new_h3_145": "عنوان فرعي",
       "new_h4_117": "السباكة",
       "new_h4_119": "الكهرباء",
       "new_h4_121": "الدهان والجص",
@@ -6349,6 +6577,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "تجديد الحمامات",
       "home_nav_52": "دليل تجديد الحمام",
       "home_nav_53": "اتصل بنا",
+      "new_div_167": "<span>تكسية بوليمرية — حمام الاستحمام</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>جودة بلا تنازلات</span>",
       "new_span_67": "هراל برو — تجديد، صيانة وتنظيف",
       "terms_h2_10": "9. تعديل شروط الاستخدام",
       "terms_h2_11": "10. إنهاء الخدمة",
@@ -6435,6 +6665,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "إمكانية الوصول",
       "home_link_44": "شروط الاستخدام",
       "home_link_45": "Zappy",
+      "new_span_161": "مقاومة كاملة للماء والرطوبة",
+      "new_span_162": "مظهر خرساني / معدني فاخر",
+      "new_span_163": "تطبيق بدون هدم أو استبدال البلاط",
+      "new_span_164": "ألوان مخصصة حسب الطلب",
+      "new_span_166": "أو اتصل: 050-6767646",
+      "new_span_168": "خدمات ديك احترافية",
+      "new_span_171": "تخطيط واستشارة مخصصة",
+      "new_span_172": "خشب طبيعي وألواح صناعية عالية الجودة",
+      "new_span_173": "طلاء وزيت حماية وإضاءة مدمجة",
       "privacy_h1_1": "هرال برو - تجديدات، صيانة، ونظافة.",
       "privacy_h2_2": "1. جمع المعلومات",
       "privacy_h2_3": "2. استخدام المعلومات",
@@ -6919,6 +7158,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "تجديد الحمامات",
       "bathroom_renovation_guide_nav_50": "دليل تجديد الحمام",
       "bathroom_renovation_guide_nav_51": "اتصل بنا",
+      "gallery_h2_2-dup-1796893394367-0": "أعجبكم ما رأيتموه؟",
+      "gallery_p_17-dup-1796893394367-1": "نحن هنا لتحويل حلمكم أيضاً إلى حقيقة. تواصلوا معنا للحصول على عرض أسعار.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "احصل على عرض سعر للتجديد",
       "bathroom_renovation_guide_link_34": "اتصل للاستشارة المجانية",
@@ -6927,6 +7168,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "إمكانية الوصول",
       "bathroom_renovation_guide_link_38": "شروط الاستخدام",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "اتصل بنا الآن",
       "bathroom_renovation_guide_page_title": "دليل تجديد الحمامات | شيفوتسيم بلوس",
       "bathroom_renovation_meta_description": "تخططون لتجديد الحمامات؟ شيفوتسيم 2000 يقدم خدمات تجديد مهنية، استبدال الأنابيب، العزل والتصميم الحديث. احصلوا على عرض سعر مناسب من مقاول موثوق.",
       "bathroom_renovation_guide_meta_description": "الدليل الكامل لتخطيط وتنفيذ تجديد الحمامات. كل ما تحتاجون لمعرفته عن مراحل العمل، اختيار مقاول تجديد موثوق، التكاليف وتصميم غرفتكم الجديدة.",
@@ -8232,6 +8474,7 @@ html[lang="ar"] .nav-cta-container {
   }
 })();
 </script>
+
     <script src="/script.js"></script>
 
     <script id="zappy-font-awesome-loader">

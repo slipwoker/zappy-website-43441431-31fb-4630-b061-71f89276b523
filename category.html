@@ -222,6 +222,9 @@
   var ECOM_MODE = "";
   var IS_CATALOG = false;
   var IS_FULL = false;
+  var DIRECT_GA = false;
+  var DIRECT_META = false;
+  var GA_SEND_TO = "";
 
   var ECOM_ALIAS = {
     begin_checkout: 'checkout_started',
@@ -467,16 +470,18 @@
   }
   window.zappyFlushPendingMetaEvents = flushPendingMetaEvents;
 
-  var metaFlushAttempts = 0;
-  var metaFlushTimer = setInterval(function() {
-    metaFlushAttempts++;
-    flushPendingMetaEvents();
-    var pendingLen = 0;
-    try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
-    if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
-      clearInterval(metaFlushTimer);
-    }
-  }, 500);
+  if (DIRECT_META) {
+    var metaFlushAttempts = 0;
+    var metaFlushTimer = setInterval(function() {
+      metaFlushAttempts++;
+      flushPendingMetaEvents();
+      var pendingLen = 0;
+      try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
+      if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
+        clearInterval(metaFlushTimer);
+      }
+    }, 500);
+  }
 
   /**
    * Fire a marketing event to first-party analytics + GA4/GTM/Meta when present.
@@ -516,7 +521,9 @@
         } catch (e1) {}
       }
 
-      // GTM / dataLayer — platform-standard ecommerce event names
+      // GTM / dataLayer — platform-standard ecommerce event names.
+      // Always push. A bare gtag.js snippet ignores plain event objects;
+      // a GTM container is what turns them into GA4/Ads hits.
       if (!purchaseAlreadySent) {
         try {
           window.dataLayer = window.dataLayer || [];
@@ -527,9 +534,12 @@
             if (ga4ForGtm.value != null) ecommerce.value = ga4ForGtm.value;
             if (ga4ForGtm.currency) ecommerce.currency = ga4ForGtm.currency;
             if (ga4ForGtm.items) ecommerce.items = ga4ForGtm.items;
+            // Clear first so GTM does not merge this hit with the previous ecommerce object.
+            window.dataLayer.push({ ecommerce: null });
             window.dataLayer.push({ event: plat.gtm, ecommerce: ecommerce });
             // Secondary Zappy-specific trigger for merchants who want it
             if (eventId === 'checkout_complete' || eventId === 'checkout_started') {
+              window.dataLayer.push({ ecommerce: null });
               window.dataLayer.push({ event: eventId, ecommerce: ecommerce });
             }
           } else {
@@ -541,31 +551,49 @@
           }
         } catch (e2) {}
 
-        // GA4 gtag
-        try {
-          if (typeof window.gtag === 'function') {
-            window.gtag('event', plat.ga4, buildGa4Params(eventId, metadata));
-          }
-        } catch (e3) {}
+        // Direct Google Analytics snippet only. GTM also defines window.gtag;
+        // calling it then sends the same event again to every Google tag the
+        // container loaded. send_to keeps a direct GA install off those tags
+        // when the merchant also has GTM.
+        if (DIRECT_GA) {
+          try {
+            if (typeof window.gtag === 'function') {
+              var gaParams = buildGa4Params(eventId, metadata);
+              if (GA_SEND_TO && gaParams && typeof gaParams === 'object') {
+                var gaCopy = {};
+                for (var gk in gaParams) {
+                  if (Object.prototype.hasOwnProperty.call(gaParams, gk)) gaCopy[gk] = gaParams[gk];
+                }
+                gaCopy.send_to = GA_SEND_TO;
+                gaParams = gaCopy;
+              }
+              window.gtag('event', plat.ga4, gaParams);
+            }
+          } catch (e3) {}
+        }
 
         if (oid) markPurchaseFired(oid);
       }
 
-      // Meta Pixel — live sites lazy-load fbq after marketing consent. If the
-      // stub is not defined yet, queue and flush when the pixel arrives.
-      try {
-        if (purchaseMetaAlreadySent) {
-          // already delivered to Meta
-        } else {
-          var metaParams = buildMetaParams(eventId, metadata);
-          if (typeof window.fbq === 'function') {
-            window.fbq('track', plat.meta, metaParams);
-            if (oid) markPurchaseMetaFired(oid);
+      // Meta Pixel — only the Zappy pixel integration. A pixel pasted inside
+      // GTM already initializes fbq; calling it from here would double-count.
+      // Live sites lazy-load fbq after marketing consent. If the stub is not
+      // defined yet, queue and flush when the pixel arrives.
+      if (DIRECT_META) {
+        try {
+          if (purchaseMetaAlreadySent) {
+            // already delivered to Meta
           } else {
-            enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            var metaParams = buildMetaParams(eventId, metadata);
+            if (typeof window.fbq === 'function') {
+              window.fbq('track', plat.meta, metaParams);
+              if (oid) markPurchaseMetaFired(oid);
+            } else {
+              enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            }
           }
-        }
-      } catch (e4) {}
+        } catch (e4) {}
+      }
     } catch (err) {}
   };
 
@@ -2159,6 +2187,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "קוד קופון",
       "ecom_couponExpired": "הקופון פג תוקף",
       "ecom_couponMinOrder": "סכום הזמנה מינימלי",
+      "ecom_couponNotApplicable": "הקופון הזה לא חל על המוצרים בעגלה",
       "ecom_coursesCatalogEmpty": "אין קורסים זמינים עדיין.",
       "ecom_coursesCatalogError": "נכשל בטעינת הקורסים.",
       "ecom_coursesCatalogSubtitle": "עיינו בספריית הקורסים המלאה שלנו.",
@@ -2428,6 +2457,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 הראל פרו - שיפוצים, אחזקה, וניקיון. כל הזכויות שמורות.",
       "new_a_100": "לקבלת הצעת מחיר ללא התחייבות",
       "new_a_137": "צרו קשר עכשיו",
+      "new_a_165": "לקבלת ייעוץ חינם",
+      "new_a_174": "קבלו הצעת מחיר חינם",
       "new_h1_80": "שרותי ניקיון ואחזקה",
       "new_h1_98": "שירותי ניקיון ואחזקה מקצועיים",
       "new_h2_68": "שירותי ניקיון ואחזקה",
@@ -2461,6 +2492,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "צוות מקצועי עם ניסיון עשיר בכל סוגי העבודות.",
       "new_p_134": "הצעת מחיר ברורה מראש, ללא הפתעות.",
       "new_p_136": "מענה מהיר וזמינות גם במצבי חירום.",
+      "new_p_146": "טקסט כאן",
+      "new_p_147": "חיפוי פולימרי",
+      "new_p_148": "הזן את טקסט הפסקה שלך...",
+      "new_p_150": "שירות חיפוי פולימרי (מיקרוטופינג / גרנוליט) לקירות – ציפוי דקורטיבי עמיד למים המעניק מראה בטון או מינרלי מודרני למקלחות, אמבטיות, מטבחים וחללים רטובים.",
+      "new_p_151": "כולל הכנת תשתית, יישום שכבות פולימריות, איטום מלא וגימור מט או מבריק.",
+      "new_p_152": "צבעים התואמים לאתר: כחול כהה (#2c3e50) ורקע תכלת (#ecf0f1).",
+      "new_p_154": "בניית דקים מעץ ופלטות דק סינתטיות לגינות, מרפסות, גגות ובריכות – תכנון, הקמת תשתית, הנחת דק איכותי, צביעה ושמן הגנה ותאורה משולבת.",
+      "new_p_155": "צוות המומחים שלנו מלווה אתכם לאורך כל הדרך – החל משלב התכנון והמדידה, דרך הכנת התשתית המקצועית, ועד להנחת הדק בגימור מושלם. אנו משתמשים בחומרים איכותיים בלבד ומבטיחים עמידות לאורך שנים.",
+      "new_p_156": "בין אם אתם מעוניינים בדק עץ טבעי למראה חם וכפרי, או בפלטות דק סינתטיות לתחזוקה מינימלית – אנו נתאים לכם את הפתרון המושלם, כולל צביעה, שמן הגנה ותאורה משולבת ליצירת אווירה מושלמת.",
+      "new_p_158": "מיקרוטופינג / גרנוליט — ציפוי דקורטיבי עמיד למים במראה בטון או מינרלי מודרני",
+      "new_p_159": "ציפוי פולימרי יוקרתי המעניק לקירות מראה דוגמאות, שיש, קרמיקה, בטון מוחלק, מינרלי ועכשווי — ללא צורך בהחלפת אריחים או הריסה. \n            הפתרון המושלם למקלחות, אמבטיות, מטבחים וכל חלל רטוב, עם עמידות מלאה למים, כתמים ועובש.",
+      "new_p_160": "אנו מתמחים ביישום מיקרוטופינג וגרנוליט ברמת גימור גבוהה, בגוונים מותאמים אישית — מכחול כהה עמוק ועד אפור בהיר עדין. \n            התוצאה: משטח חלק, אחיד וקל לניקוי, שמשדרג כל חלל למראה מודרני ויוקרתי.",
+      "new_p_170": "בהראל פרו אנו מתמחים בתכנון והקמת דקים איכותיים לגינות, מרפסות, גגות ואזורי בריכה. \n          אנו מספקים פתרון מלא הכולל ייעוץ מקצועי, הקמת תשתית יציבה, הנחת דק מעץ טבעי או פלטות סינתטיות מתקדמות, \n          גימור בצביעה או שמן הגנה ייעודי, ושילוב תאורת אווירה חכמה. \n          כל פרויקט מבוצע בסטנדרטים הגבוהים ביותר, תוך שימוש בחומרים עמידים לתנאי מזג האוויר הישראליים.",
       "about_h1_1": "הראל פרו - שיפוצים, אחזקה, וניקיון.",
       "about_h2_2": "איך הכל התחיל",
       "about_h2_3": "הערכים שמנחים אותנו",
@@ -2505,6 +2549,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "שירותי ניקיון",
       "new_h2_115": "שירותי אחזקה ותיקונים",
       "new_h2_129": "למה לבחור בהראל פרו?",
+      "new_h2_149": "חיפוי פולימרי לקירות",
+      "new_h2_153": "עבודות בניית דק",
+      "new_h2_157": "חיפוי פולימרי לקירות",
+      "new_h2_169": "בניית דק עץ ודק סינתטי",
       "new_h3_103": "ניקיון בתים ודירות",
       "new_h3_105": "ניקיון משרדים ועסקים",
       "new_h3_107": "ניקיון מוסדי",
@@ -2514,6 +2562,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ אמינות וניסיון",
       "new_h3_133": "✓ שקיפות מלאה",
       "new_h3_135": "✓ זמינות גבוהה",
+      "new_h3_145": "כותרת משנה",
       "new_h4_117": "אינסטלציה",
       "new_h4_119": "חשמל",
       "new_h4_121": "צביעה וטיח",
@@ -2564,6 +2613,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "שיפוץ חדרי אמבטיה",
       "home_nav_52": "מדריך שיפוץ אמבטיה",
       "home_nav_53": "צור קשר",
+      "new_div_167": "<span>חיפוי פולימרי — חדר אמבטיה</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>איכות ללא פשרות</span>",
       "new_span_67": "הראל פרו — שיפוצים, אחזקה וניקיון",
       "terms_h2_10": "9. שינוי תנאי השימוש",
       "terms_h2_11": "10. סיום השירות",
@@ -2650,6 +2701,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "נגישות",
       "home_link_44": "תנאי שימוש",
       "home_link_45": "Zappy",
+      "new_span_161": "עמידות מלאה למים ולחות",
+      "new_span_162": "מראה בטון / מינרלי יוקרתי",
+      "new_span_163": "יישום ללא הריסה או החלפת אריחים",
+      "new_span_164": "גוונים מותאמים אישית",
+      "new_span_166": "או חייגו: 050-6767646",
+      "new_span_168": "שירותי דקים מקצועיים",
+      "new_span_171": "תכנון וייעוץ מותאם אישית",
+      "new_span_172": "עץ טבעי ופלטות סינתטיות איכותיות",
+      "new_span_173": "צביעה, שמן הגנה ותאורה משולבת",
       "privacy_h1_1": "הראל פרו - שיפוצים, אחזקה, וניקיון.",
       "privacy_h2_2": "1. איסוף מידע",
       "privacy_h2_3": "2. שימוש במידע",
@@ -3134,6 +3194,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "שיפוץ חדרי אמבטיה",
       "bathroom_renovation_guide_nav_50": "מדריך שיפוץ אמבטיה",
       "bathroom_renovation_guide_nav_51": "צור קשר",
+      "gallery_h2_2-dup-1796893394367-0": "אהבתם את מה שראיתם?",
+      "gallery_p_17-dup-1796893394367-1": "אנחנו כאן כדי להפוך גם את החלום שלכם למציאות. צרו קשר לקבלת הצעת מחיר.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "קבלו הצעת מחיר לשיפוץ",
       "bathroom_renovation_guide_link_34": "צור קשר לייעוץ חינם",
@@ -3142,6 +3204,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "נגישות",
       "bathroom_renovation_guide_link_38": "תנאי שימוש",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "צרו קשר עכשיו",
       "bathroom_renovation_guide_page_title": "מדריך שיפוץ חדרי אמבטיה | שיפוצים פלוס",
       "bathroom_renovation_meta_description": "מתכננים שיפוץ חדרי אמבטיה? שיפוצים 2000 מציעים שירותי שיפוץ מקצועיים, החלפת צנרת, איטום ועיצוב מודרני. קבלו הצעת מחיר משתלמת מקבלן אמין.",
       "bathroom_renovation_guide_meta_description": "המדריך המלא לתכנון וביצוע שיפוץ חדרי אמבטיה. כל מה שצריך לדעת על שלבי העבודה, בחירת קבלן שיפוצים אמין, עלויות ועיצוב החדר החדש שלכם.",
@@ -3216,6 +3279,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "Coupon Code",
       "ecom_couponExpired": "Coupon has expired",
       "ecom_couponMinOrder": "Minimum order amount",
+      "ecom_couponNotApplicable": "This coupon does not apply to the items in your cart",
       "ecom_coursesCatalogEmpty": "No courses available yet.",
       "ecom_coursesCatalogError": "Failed to load courses.",
       "ecom_coursesCatalogSubtitle": "Browse our full course library.",
@@ -3486,6 +3550,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 Harel Pro - Renovations, Maintenance, and Cleaning. All rights reserved.",
       "new_a_100": "Get a Free, No-Obligation Quote",
       "new_a_137": "Contact Us Now",
+      "new_a_165": "Get a free consultation",
+      "new_a_174": "Get a Free Quote",
       "new_h1_80": "Cleaning and Maintenance Services",
       "new_h1_98": "Professional Cleaning & Maintenance Services",
       "new_h2_68": "Cleaning & Maintenance Services",
@@ -3519,6 +3585,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "A professional team with extensive experience across all types of work.",
       "new_p_134": "A clear upfront quote, with no surprises.",
       "new_p_136": "Fast response and availability even in emergency situations.",
+      "new_p_146": "Text here",
+      "new_p_147": "Polymer Cladding",
+      "new_p_148": "Enter your paragraph text...",
+      "new_p_150": "Polymer cladding service (microtopping / granolith) for walls – a waterproof decorative coating that gives a modern concrete or mineral look to showers, bathtubs, kitchens, and wet areas.",
+      "new_p_151": "Includes substrate preparation, application of polymer layers, full waterproofing, and matte or glossy finish.",
+      "new_p_152": "Colors matching the site: dark blue (#2c3e50) and light blue background (#ecf0f1).",
+      "new_p_154": "Construction of wooden decks and synthetic deck tiles for gardens, balconies, rooftops, and pools – planning, foundation installation, quality deck laying, painting and protective oil, and integrated lighting.",
+      "new_p_155": "Our team of experts accompanies you every step of the way – from the planning and measuring stage, through professional foundation preparation, to laying the deck with a perfect finish. We use only high-quality materials and guarantee durability for years to come.",
+      "new_p_156": "Whether you're interested in a natural wood deck for a warm, rustic look, or synthetic deck tiles for minimal maintenance – we will tailor the perfect solution for you, including painting, protective oil, and integrated lighting to create the perfect atmosphere.",
+      "new_p_158": "Microtoping / Granolite — Waterproof Decorative Coating with a Modern Concrete or Mineral Look",
+      "new_p_159": "A luxurious polymer coating that gives walls the appearance of patterns, marble, ceramic, smooth concrete, mineral, and contemporary finishes — without the need to replace tiles or demolish. \n            The perfect solution for showers, bathtubs, kitchens, and any wet space, with full resistance to water, stains, and mold.",
+      "new_p_160": "We specialize in applying Microtoping and Granolite at a high finishing level, in custom shades — from deep dark blue to soft light gray. \n            The result: a smooth, uniform, and easy-to-clean surface that upgrades any space to a modern and luxurious look.",
+      "new_p_170": "At Harel Pro, we specialize in designing and building high-quality decks for gardens, balconies, rooftops, and pool areas. \n          We provide a complete solution including professional consultation, stable foundation construction, installation of natural wood or advanced composite boards, \n          finishing with dedicated protective paint or oil, and integration of smart ambient lighting. \n          Every project is executed to the highest standards, using materials that are durable against Israeli weather conditions.",
       "about_h1_1": "Harel Pro - Renovations, Maintenance, and Cleaning.",
       "about_h2_2": "How It All Started",
       "about_h2_3": "The Values That Guide Us",
@@ -3563,6 +3642,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "Cleaning Services",
       "new_h2_115": "Maintenance & Repair Services",
       "new_h2_129": "Why Choose Harel Pro?",
+      "new_h2_149": "Polymer Wall Cladding",
+      "new_h2_153": "Deck Construction Work",
+      "new_h2_157": "Polymer Wall Cladding",
+      "new_h2_169": "Wood Deck & Composite Deck Construction",
       "new_h3_103": "Home & Apartment Cleaning",
       "new_h3_105": "Office & Business Cleaning",
       "new_h3_107": "Institutional Cleaning",
@@ -3572,6 +3655,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ Reliability & Experience",
       "new_h3_133": "✓ Full Transparency",
       "new_h3_135": "✓ High Availability",
+      "new_h3_145": "Subtitle",
       "new_h4_117": "Plumbing",
       "new_h4_119": "Electrical",
       "new_h4_121": "Painting & Plastering",
@@ -3622,6 +3706,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "Bathroom Renovation",
       "home_nav_52": "Bathroom Renovation Guide",
       "home_nav_53": "Contact Us",
+      "new_div_167": "<span>Polymer Cladding — Bathroom</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>Uncompromising Quality</span>",
       "new_span_67": "Harel Pro — Renovations, Maintenance & Cleaning",
       "terms_h2_10": "9. Modification of Terms of Use",
       "terms_h2_11": "10. Service Termination",
@@ -3708,6 +3794,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "Accessibility",
       "home_link_44": "Terms of Use",
       "home_link_45": "Zappy",
+      "new_span_161": "Full resistance to water and moisture",
+      "new_span_162": "Luxurious concrete / mineral appearance",
+      "new_span_163": "Application without demolition or tile replacement",
+      "new_span_164": "Custom shades",
+      "new_span_166": "Or call: 050-6767646",
+      "new_span_168": "Professional Deck Services",
+      "new_span_171": "Personalized Planning & Consultation",
+      "new_span_172": "Natural Wood & High-Quality Composite Boards",
+      "new_span_173": "Paint, Protective Oil & Integrated Lighting",
       "privacy_h1_1": "Harel Pro - Renovations, Maintenance, and Cleaning.",
       "privacy_h2_2": "1. Information Collection",
       "privacy_h2_3": "2. Use of Information",
@@ -4192,6 +4287,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "Bathroom Renovations",
       "bathroom_renovation_guide_nav_50": "Bathroom Renovation Guide",
       "bathroom_renovation_guide_nav_51": "Contact Us",
+      "gallery_h2_2-dup-1796893394367-0": "Liked what you saw?",
+      "gallery_p_17-dup-1796893394367-1": "We're here to turn your dream into reality too. Contact us for a quote.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "Get a Renovation Quote",
       "bathroom_renovation_guide_link_34": "Contact for Free Consultation",
@@ -4200,6 +4297,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "Accessibility",
       "bathroom_renovation_guide_link_38": "Terms of Use",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "Contact Us Now",
       "bathroom_renovation_guide_page_title": "Bathroom Renovation Guide | Shiputzim Plus",
       "bathroom_renovation_meta_description": "Planning bathroom renovations? שיפוצים 2000 offers professional renovation services, pipe replacement, waterproofing, and modern design. Get a competitive quote from a reliable contractor.",
       "bathroom_renovation_guide_meta_description": "The complete guide to planning and executing bathroom renovations. Everything you need to know about work stages, choosing a reliable renovation contractor, costs, and designing your new room.",
@@ -4275,6 +4373,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "Coupon Code",
       "ecom_couponExpired": "Coupon has expired",
       "ecom_couponMinOrder": "Minimum order amount",
+      "ecom_couponNotApplicable": "Этот купон не действует на товары в корзине",
       "ecom_coursesCatalogEmpty": "Курсы пока недоступны.",
       "ecom_coursesCatalogError": "Не удалось загрузить курсы.",
       "ecom_coursesCatalogSubtitle": "Просмотрите нашу полную библиотеку курсов.",
@@ -4544,6 +4643,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 Harel Pro - Ремонт, Обслуживание и Уборка. Все права защищены.",
       "new_a_100": "Получить бесплатное предложение без обязательств",
       "new_a_137": "Свяжитесь с нами сейчас",
+      "new_a_165": "Получить бесплатную консультацию",
+      "new_a_174": "Получите бесплатное предложение",
       "new_h1_80": "Услуги по уборке и обслуживанию",
       "new_h1_98": "Профессиональные услуги по уборке и обслуживанию",
       "new_h2_68": "Услуги уборки и обслуживания",
@@ -4577,6 +4678,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "Профессиональная команда с богатым опытом во всех видах работ.",
       "new_p_134": "Чёткое предложение заранее, без сюрпризов.",
       "new_p_136": "Быстрый отклик и доступность даже в экстренных ситуациях.",
+      "new_p_146": "Текст здесь",
+      "new_p_147": "Полимерная облицовка",
+      "new_p_148": "Введите текст вашего абзаца...",
+      "new_p_150": "Услуга полимерного покрытия (микротопинг / гранолит) для стен – декоративное водостойкое покрытие, придающее современный вид под бетон или минеральную поверхность для душевых, ванных комнат, кухонь и влажных помещений.",
+      "new_p_151": "Включает подготовку основания, нанесение полимерных слоёв, полную гидроизоляцию и матовую или глянцевую отделку.",
+      "new_p_152": "Цвета, соответствующие сайту: тёмно-синий (#2c3e50) и голубой фон (#ecf0f1).",
+      "new_p_154": "Строительство террас из дерева и синтетических декинговых панелей для садов, балконов, крыш и бассейнов – проектирование, возведение основания, укладка качественного декинга, покраска, защитное масло и встроенное освещение.",
+      "new_p_155": "Наша команда специалистов сопровождает вас на каждом этапе – начиная с проектирования и замеров, через подготовку профессионального основания и заканчивая укладкой декинга с безупречной отделкой. Мы используем только качественные материалы и гарантируем долговечность на долгие годы.",
+      "new_p_156": "Независимо от того, предпочитаете ли вы натуральный деревянный декинг для тёплого и уютного вида или синтетические панели с минимальным уходом – мы подберём для вас идеальное решение, включая покраску, защитное масло и встроенное освещение для создания неповторимой атмосферы.",
+      "new_p_158": "Микротопинг / Гранолит — декоративное водостойкое покрытие с видом современного бетона или минерала",
+      "new_p_159": "Роскошное полимерное покрытие, придающее стенам вид мрамора, керамики, гладкого бетона, минеральной и современной отделки — без замены плитки или сноса. \n            Идеальное решение для душевых, ванных комнат, кухонь и любых влажных помещений с полной устойчивостью к воде, пятнам и плесени.",
+      "new_p_160": "Мы специализируемся на нанесении микротопинга и гранолита с высоким качеством отделки, в индивидуально подобранных оттенках — от глубокого тёмно-синего до нежного светло-серого. \n            Результат: гладкая, однородная и лёгкая в уходе поверхность, которая придаёт любому пространству современный и роскошный вид.",
+      "new_p_170": "В Harel Pro мы специализируемся на проектировании и строительстве качественных террас для садов, балконов, крыш и зон у бассейна. \n          Мы предоставляем комплексное решение, включающее профессиональную консультацию, возведение надёжного основания, укладку натурального дерева или современных синтетических панелей, \n          финишную отделку покраской или защитным маслом, а также интеграцию умного декоративного освещения. \n          Каждый проект выполняется по высочайшим стандартам с использованием материалов, устойчивых к израильским климатическим условиям.",
       "about_h1_1": "Harel Pro - ремонт, обслуживание и уборка.",
       "about_h2_2": "Как все началось",
       "about_h2_3": "Ценности, которые нас направляют",
@@ -4621,6 +4735,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "Услуги по уборке",
       "new_h2_115": "Услуги по обслуживанию и ремонту",
       "new_h2_129": "Почему стоит выбрать Harel Pro?",
+      "new_h2_149": "Полимерное покрытие для стен",
+      "new_h2_153": "Строительство террас (дек)",
+      "new_h2_157": "Полимерное покрытие для стен",
+      "new_h2_169": "Строительство деревянных и синтетических террас",
       "new_h3_103": "Уборка домов и квартир",
       "new_h3_105": "Уборка офисов и предприятий",
       "new_h3_107": "Институциональная уборка",
@@ -4630,6 +4748,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ Надёжность и опыт",
       "new_h3_133": "✓ Полная прозрачность",
       "new_h3_135": "✓ Высокая доступность",
+      "new_h3_145": "Подзаголовок",
       "new_h4_117": "Сантехника",
       "new_h4_119": "Электрика",
       "new_h4_121": "Покраска и штукатурка",
@@ -4680,6 +4799,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "Ремонт ванных комнат",
       "home_nav_52": "Руководство по ремонту ванной",
       "home_nav_53": "Связаться с нами",
+      "new_div_167": "<span>Полимерное покрытие — ванная комната</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>Качество без компромиссов</span>",
       "new_span_67": "Харел Про — ремонт, обслуживание и уборка",
       "terms_h2_10": "9. Изменение условий использования",
       "terms_h2_11": "10. Прекращение обслуживания",
@@ -4766,6 +4887,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "Доступность",
       "home_link_44": "Условия использования",
       "home_link_45": "Zappy",
+      "new_span_161": "Полная устойчивость к воде и влаге",
+      "new_span_162": "Роскошный вид бетона / минерала",
+      "new_span_163": "Нанесение без сноса или замены плитки",
+      "new_span_164": "Индивидуально подобранные оттенки",
+      "new_span_166": "или позвоните: 050-6767646",
+      "new_span_168": "Профессиональные услуги по устройству террас",
+      "new_span_171": "Индивидуальное проектирование и консультация",
+      "new_span_172": "Натуральное дерево и качественные синтетические панели",
+      "new_span_173": "Покраска, защитное масло и встроенное освещение",
       "privacy_h1_1": "Harel Pro - ремонт, обслуживание и уборка.",
       "privacy_h2_2": "1. Сбор информации",
       "privacy_h2_3": "2. Использование информации",
@@ -5250,6 +5380,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "Ремонт ванных комнат",
       "bathroom_renovation_guide_nav_50": "Руководство по ремонту ванной",
       "bathroom_renovation_guide_nav_51": "Связаться с нами",
+      "gallery_h2_2-dup-1796893394367-0": "Понравилось то, что увидели?",
+      "gallery_p_17-dup-1796893394367-1": "Мы здесь, чтобы воплотить и вашу мечту в реальность. Свяжитесь с нами для получения сметы.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "Получить смету на ремонт",
       "bathroom_renovation_guide_link_34": "Связаться для бесплатной консультации",
@@ -5258,6 +5390,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "Доступность",
       "bathroom_renovation_guide_link_38": "Условия использования",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "Свяжитесь с нами сейчас",
       "bathroom_renovation_guide_page_title": "Руководство по ремонту ванных комнат | Шипуцим Плюс",
       "bathroom_renovation_meta_description": "Планируете ремонт ванных комнат? שיפוצים 2000 предлагает профессиональные услуги ремонта, замену труб, гидроизоляцию и современный дизайн. Получите выгодную смету от надёжного подрядчика.",
       "bathroom_renovation_guide_meta_description": "Полное руководство по планированию и выполнению ремонта ванных комнат. Всё, что нужно знать об этапах работы, выборе надёжного подрядчика по ремонту, стоимости и дизайне вашей новой комнаты.",
@@ -5333,6 +5466,7 @@ html[lang="ar"] .nav-cta-container {
       "ecom_couponCode": "Coupon Code",
       "ecom_couponExpired": "Coupon has expired",
       "ecom_couponMinOrder": "Minimum order amount",
+      "ecom_couponNotApplicable": "هذا الكوبون لا ينطبق على المنتجات في السلة",
       "ecom_coursesCatalogEmpty": "لا توجد دورات متاحة بعد.",
       "ecom_coursesCatalogError": "فشل في تحميل الدورات.",
       "ecom_coursesCatalogSubtitle": "تصفح مكتبة الدورات الكاملة لدينا.",
@@ -5602,6 +5736,8 @@ html[lang="ar"] .nav-cta-container {
       "home_p_36": "© 2025 هرال برو - تجديدات، صيانة، وتنظيف. جميع الحقوق محفوظة.",
       "new_a_100": "للحصول على عرض سعر بدون التزام",
       "new_a_137": "تواصل معنا الآن",
+      "new_a_165": "للحصول على استشارة مجانية",
+      "new_a_174": "احصل على عرض سعر مجاني",
       "new_h1_80": "خدمات النظافة والصيانة",
       "new_h1_98": "خدمات تنظيف وصيانة احترافية",
       "new_h2_68": "خدمات التنظيف والصيانة",
@@ -5635,6 +5771,19 @@ html[lang="ar"] .nav-cta-container {
       "new_p_132": "فريق محترف بخبرة واسعة في جميع أنواع الأعمال.",
       "new_p_134": "عرض سعر واضح مسبقاً، بدون مفاجآت.",
       "new_p_136": "استجابة سريعة وتوافر حتى في حالات الطوارئ.",
+      "new_p_146": "النص هنا",
+      "new_p_147": "تكسية بوليمرية",
+      "new_p_148": "أدخل نص الفقرة الخاص بك...",
+      "new_p_150": "خدمة التكسية البوليمرية (ميكروتوبينج / غرانوليت) للجدران – طلاء ديكوري مقاوم للماء يمنح مظهراً عصرياً يشبه الخرسانة أو المعادن للحمامات، وأحواض الاستحمام، والمطابخ، والمساحات الرطبة.",
+      "new_p_151": "يشمل تحضير القاعدة، وتطبيق طبقات بوليمرية، وعزل كامل، وتشطيب مطفأ أو لامع.",
+      "new_p_152": "الألوان المتوافقة مع الموقع: أزرق داكن (#2c3e50) وخلفية سماوية (#ecf0f1).",
+      "new_p_154": "بناء أسطح خشبية وألواح ديك اصطناعية للحدائق والشرفات والأسطح وحمامات السباحة – تخطيط، إنشاء البنية التحتية، تركيب ديك عالي الجودة، الطلاء وزيت الحماية والإضاءة المدمجة.",
+      "new_p_155": "فريق خبرائنا يرافقكم طوال الطريق – بدءاً من مرحلة التخطيط والقياس، مروراً بإعداد البنية التحتية الاحترافية، وصولاً إلى تركيب الديك بإتقان تام. نستخدم مواد عالية الجودة فقط ونضمن المتانة لسنوات طويلة.",
+      "new_p_156": "سواء كنتم ترغبون في ديك خشب طبيعي للمظهر الدافئ والريفي، أو ألواح ديك اصطناعية للصيانة الأدنى – سنوفر لكم الحل المثالي، بما في ذلك الطلاء وزيت الحماية والإضاءة المدمجة لخلق أجواء مثالية.",
+      "new_p_158": "ميكروتوبينج / غرانوليت — طلاء ديكوري مقاوم للماء بمظهر الخرسانة أو المعدن الحديث",
+      "new_p_159": "طلاء بوليمري فاخر يمنح الجدران مظهر الأنماط والرخام والسيراميك والخرسانة المصقولة والمعدني والعصري — دون الحاجة إلى استبدال البلاط أو الهدم. \n            الحل المثالي للحمامات والأحواض والمطابخ وكل مساحة رطبة، مع مقاومة كاملة للماء والبقع والعفن.",
+      "new_p_160": "نتخصص في تطبيق الميكروتوبينج والغرانوليت بمستوى تشطيب عالٍ، بألوان مخصصة — من الأزرق الداكن العميق إلى الرمادي الفاتح الناعم. \n            النتيجة: سطح أملس وموحد وسهل التنظيف، يرقى بكل مساحة إلى مظهر عصري وفاخر.",
+      "new_p_170": "في هرال برو نتخصص في تصميم وإنشاء أسطح ديك عالية الجودة للحدائق والشرفات والأسطح ومناطق المسابح. \n          نقدم حلاً متكاملاً يشمل الاستشارة المهنية، وإنشاء بنية تحتية متينة، وفرش الديك بالخشب الطبيعي أو الألواح الصناعية المتطورة، \n          والتشطيب بالطلاء أو زيت الحماية المخصص، ودمج إضاءة أجواء ذكية. \n          كل مشروع يُنفَّذ وفق أعلى المعايير، مع استخدام مواد مقاومة لظروف الطقس الإسرائيلية.",
       "about_h1_1": "هرال برو - تجديدات، صيانة، ونظافة.",
       "about_h2_2": "كيف بدأ كل شيء",
       "about_h2_3": "القيم التي توجهنا",
@@ -5679,6 +5828,10 @@ html[lang="ar"] .nav-cta-container {
       "new_h2_101": "خدمات التنظيف",
       "new_h2_115": "خدمات الصيانة والإصلاحات",
       "new_h2_129": "لماذا تختار هراל פרו؟",
+      "new_h2_149": "تكسية بوليمرية للجدران",
+      "new_h2_153": "أعمال بناء الديك",
+      "new_h2_157": "تكسية بوليمرية للجدران",
+      "new_h2_169": "بناء ديك خشبي وديك صناعي",
       "new_h3_103": "تنظيف المنازل والشقق",
       "new_h3_105": "تنظيف المكاتب والمحلات التجارية",
       "new_h3_107": "التنظيف المؤسسي",
@@ -5688,6 +5841,7 @@ html[lang="ar"] .nav-cta-container {
       "new_h3_131": "✓ الموثوقية والخبرة",
       "new_h3_133": "✓ شفافية كاملة",
       "new_h3_135": "✓ توافر عالٍ",
+      "new_h3_145": "عنوان فرعي",
       "new_h4_117": "السباكة",
       "new_h4_119": "الكهرباء",
       "new_h4_121": "الدهان والجص",
@@ -5738,6 +5892,8 @@ html[lang="ar"] .nav-cta-container {
       "home_nav_51": "تجديد الحمامات",
       "home_nav_52": "دليل تجديد الحمام",
       "home_nav_53": "اتصل بنا",
+      "new_div_167": "<span>تكسية بوليمرية — حمام الاستحمام</span>",
+      "new_div_175": "<span class=\"harel-deck-badge-icon\">★</span>\n          <span>جودة بلا تنازلات</span>",
       "new_span_67": "هراל برو — تجديد، صيانة وتنظيف",
       "terms_h2_10": "9. تعديل شروط الاستخدام",
       "terms_h2_11": "10. إنهاء الخدمة",
@@ -5824,6 +5980,15 @@ html[lang="ar"] .nav-cta-container {
       "home_link_43": "إمكانية الوصول",
       "home_link_44": "شروط الاستخدام",
       "home_link_45": "Zappy",
+      "new_span_161": "مقاومة كاملة للماء والرطوبة",
+      "new_span_162": "مظهر خرساني / معدني فاخر",
+      "new_span_163": "تطبيق بدون هدم أو استبدال البلاط",
+      "new_span_164": "ألوان مخصصة حسب الطلب",
+      "new_span_166": "أو اتصل: 050-6767646",
+      "new_span_168": "خدمات ديك احترافية",
+      "new_span_171": "تخطيط واستشارة مخصصة",
+      "new_span_172": "خشب طبيعي وألواح صناعية عالية الجودة",
+      "new_span_173": "طلاء وزيت حماية وإضاءة مدمجة",
       "privacy_h1_1": "هرال برو - تجديدات، صيانة، ونظافة.",
       "privacy_h2_2": "1. جمع المعلومات",
       "privacy_h2_3": "2. استخدام المعلومات",
@@ -6308,6 +6473,8 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_nav_49": "تجديد الحمامات",
       "bathroom_renovation_guide_nav_50": "دليل تجديد الحمام",
       "bathroom_renovation_guide_nav_51": "اتصل بنا",
+      "gallery_h2_2-dup-1796893394367-0": "أعجبكم ما رأيتموه؟",
+      "gallery_p_17-dup-1796893394367-1": "نحن هنا لتحويل حلمكم أيضاً إلى حقيقة. تواصلوا معنا للحصول على عرض أسعار.",
       "bathroom_renovation_guide_link_32": "Zappy",
       "bathroom_renovation_guide_link_33": "احصل على عرض سعر للتجديد",
       "bathroom_renovation_guide_link_34": "اتصل للاستشارة المجانية",
@@ -6316,6 +6483,7 @@ html[lang="ar"] .nav-cta-container {
       "bathroom_renovation_guide_link_37": "إمكانية الوصول",
       "bathroom_renovation_guide_link_38": "شروط الاستخدام",
       "bathroom_renovation_guide_link_39": "Zappy",
+      "gallery_link_21-dup-1796893394367-2": "اتصل بنا الآن",
       "bathroom_renovation_guide_page_title": "دليل تجديد الحمامات | شيفوتسيم بلوس",
       "bathroom_renovation_meta_description": "تخططون لتجديد الحمامات؟ شيفوتسيم 2000 يقدم خدمات تجديد مهنية، استبدال الأنابيب، العزل والتصميم الحديث. احصلوا على عرض سعر مناسب من مقاول موثوق.",
       "bathroom_renovation_guide_meta_description": "الدليل الكامل لتخطيط وتنفيذ تجديد الحمامات. كل ما تحتاجون لمعرفته عن مراحل العمل، اختيار مقاول تجديد موثوق، التكاليف وتصميم غرفتكم الجديدة.",
